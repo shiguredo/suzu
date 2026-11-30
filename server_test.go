@@ -547,6 +547,73 @@ func TestServerOggFileOutput(t *testing.T) {
 	assert.Equal(t, []string{"test-session-id-test-connection-id.ogg"}, names)
 }
 
+// sora-session-id にパスの区切り文字や ".." を含む値が指定された場合は、ogg_dir の外にファイルを作成しない
+// 修正前は ogg_dir の親ディレクトリに escaped-x.ogg が作成されていた
+func TestServerOggFileOutputWithInvalidFileName(t *testing.T) {
+	// ogg_dir の親ディレクトリにファイルが作成されないことを確認するため、t.TempDir() の下に ogg サブディレクトリを作る
+	baseDir := t.TempDir()
+	oggDir := filepath.Join(baseDir, "ogg")
+	if err := os.Mkdir(oggDir, 0o755); err != nil {
+		t.Fatalf("ogg_dir の作成に失敗した: %v", err)
+	}
+
+	config := Config{
+		ListenAddr: "127.0.0.1",
+		// Config をリテラルで作ると無音パケットの間隔が 0 になり、空のボディでも無音パケットを受信して外部サービスへの接続に進む場合がある
+		// そのため無音パケットを挿入しないようにする
+		DisableSilentPacket: true,
+		EnableOggFileOutput: true,
+		OggDir:              oggDir,
+	}
+
+	s, err := NewServer(&config, "aws")
+	if err != nil {
+		t.Fatalf("サーバーの生成に失敗した: %v", err)
+	}
+	mainURL := serveForTest(t, s.mainServer)
+
+	h2cClient := newH2CClientForTest(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, mainURL+"/speech", http.NoBody)
+	if err != nil {
+		t.Fatalf("リクエストの生成に失敗した: %v", err)
+	}
+	req.Header.Set("sora-channel-id", "test-channel-id")
+	// ogg_dir の親ディレクトリを指す値を指定する
+	req.Header.Set("sora-session-id", "../escaped")
+	req.Header.Set("sora-connection-id", "x")
+	// aws サービスが対応している言語コードを指定する
+	req.Header.Set("sora-audio-streaming-language-code", "ja-JP")
+
+	resp, err := h2cClient.Do(req)
+	if err != nil {
+		t.Fatalf("リクエストに失敗した: %v", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("レスポンスボディの読み込みに失敗した: %v", err)
+	}
+
+	// opus2ogg がファイル名の検証で失敗するため、レスポンスヘッダーを送信する前のエラーとして扱われ、
+	// アダプターが 500 と message だけの JSON を返す (writeJSONError は末尾に改行を付ける)
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, "{\"message\":\"Internal Server Error\"}\n", string(body))
+
+	// ogg_dir にファイルが作成されていないこと
+	entries, err := os.ReadDir(oggDir)
+	if err != nil {
+		t.Fatalf("Ogg ファイルの出力先の読み込みに失敗した: %v", err)
+	}
+	assert.Empty(t, entries)
+
+	// ogg_dir の親ディレクトリにファイルが作成されていないこと
+	if _, err := os.Stat(filepath.Join(baseDir, "escaped-x.ogg")); !os.IsNotExist(err) {
+		t.Fatalf("ogg_dir の外にファイルが作成された: %v", filepath.Join(baseDir, "escaped-x.ogg"))
+	}
+}
+
 // disable_trailing_slash_removal と disable_options_response を有効にした場合は、末尾のスラッシュを取り除かず、OPTIONS にも応答しない
 // 既定 (どちらも無効) の挙動は TestServer で確認する
 func TestServerWithTrailingSlashRemovalAndOptionsResponseDisabled(t *testing.T) {
