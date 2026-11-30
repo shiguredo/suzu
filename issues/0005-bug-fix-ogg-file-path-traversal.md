@@ -3,7 +3,7 @@
 - Created: 2026-11-17
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-ogg-file-path-traversal
-- Polished: 2026-11-23
+- Polished: 2026-11-30
 
 ## 目的
 
@@ -28,11 +28,30 @@
 
 ## 設計方針
 
-- `opus2ogg` で、`EnableOggFileOutput` が有効な場合に限り、Ogg ファイル名に使う `sora-session-id` と `sora-connection-id` の値が、パスの区切り文字 (`/` と `\`) と `..` を含まないことを検証する。
-- 検証に失敗した場合は Ogg ファイルを作成せず、`os.Create` が失敗した場合と同じく `nil, err` を返す。
-- `sora-session-id` と `sora-connection-id` のそれぞれに不正な値を含むリクエストを送り、Ogg ファイルが作成されず、エラーが返ることを確認するテストを追加する。
+- `handler.go` の `opus2ogg` で、`EnableOggFileOutput` が有効な場合に限り、Ogg ファイル名に使う `sora-session-id` と `sora-connection-id` の値が、パスの区切り文字 (`/` と `\`) と `..` を含まないことを検証する。
+  - `path.Join` は `..` を 1 つだけ含む値でもパスを正規化するため、区切り文字だけを禁止しても `ogg_dir` の外に出られる。`..` も禁止する。
+  - 区切り文字と `..` を禁止すれば、`path.Join` の結果は常に `ogg_dir` の直下になる (`path.Join(c.OggDir, "<session>-<connection>.ogg")` の結果のディレクトリは `c.OggDir` と一致する)。
+  - 代償として `..` を含むが `ogg_dir` の外に出ない値 (`..-x` など) も拒否する。Sora が発行するセッション ID とコネクション ID (英数字の識別子) は `..` や区切り文字を含まないため、この制約は受け入れる。
+- 検証は、ファイル名を組み立てて `os.Create` に渡す直前の 1 箇所で行う。`opus2ogg` の外に検証用の関数を切り出す場合も、`opus2ogg` から呼ぶ形にして、ファイルパスを組み立てる処理と検証を離さない。
+- 検証に失敗した場合は、`os.Create` が失敗した場合と同じく `nil, err` を返す。エラーは `os.Create` の失敗と同じく `errors.New` などで作った固定の文言のエラーとし、`errors.Is` で判定できる package 非公開のエラー値にする。
+- 検証の失敗は `*SuzuError` でも `*SuzuConfError` でもないため、`createSpeechHandler` は応答を書かずにエラーを返し、アダプター (`middleware.go` の `errorHandlerFunc.ServeHTTP`) がステータスコード 500 と `{"message":"Internal Server Error"}` を返す。アクセスログの error にも検証用のエラーの文言が出る。リトライの対象にもならない。
+  - 応答ヘッダーを送る `flushResponse` は `serviceHandler.Handle` が成功した後にしか呼ばれず、`opus2ogg` の失敗はその前なので、アダプターの時点でヘッダーは未送信になる。
+  - クライアントが送ったヘッダーの値の誤りを 400 として返す対応は、既存の `os.Create` の失敗 (権限がないなど) と同じ経路にそろえるため、この issue では行わず、別 issue とする。
+- 修正前の挙動は、h2c のクライアント、`-service aws` と `gcp`、`DisableSilentPacket: true`、空のボディ、`sora-session-id: ../escaped`、`sora-connection-id: x` の条件で実測した。ステータスコード 200 と空のボディで終了し、`ogg_dir` の親ディレクトリに `escaped-x.ogg` (0 バイト) が作られた。このとき `opus2ogg` は成功し、外部サービスへの接続待ちの間に `ctx` が終わって `io.EOF` を返す経路 (`createSpeechHandler` の `io.EOF` の分岐) を通っている。
+- ヘッダーが空の場合 (`sora-session-id` や `sora-connection-id` が空) は、区切り文字も `..` も含まないため検証を通る。空のヘッダーはサーバー側の状態を壊さない (`-<connection>.ogg` や `.ogg` が作られるだけで、`ogg_dir` の外には出ない)。この挙動は現状のまま変えない。
+- `sora-session-id` と `sora-connection-id` のそれぞれに不正な値を含むリクエストを送り、Ogg ファイルが作成されず、エラーが返ることを確認するテストを追加する。テストは次の 2 つとする。
+  - `opus2ogg` を直接呼ぶテスト (`handler_test.go` の `TestOggFileWriting` と同じ形) で、`sora-session-id` と `sora-connection-id` のそれぞれに `../escaped`、`a/b`、`a\b`、`..` を入れた値を渡す。返りのエラーが検証用のエラー値 (`errors.Is`) であり、`ogg_dir` にファイルが作成されていないことを確認する。
+    - 検証に失敗すると、`opus2ogg` は `io.Pipe` を開いたままエラーを返す。`opus2ogg` は `closeOnDone` で `ctx` の終了時にも `io.Pipe` を閉じるため、テストでは `defer cancel()` などで `ctx` を確実に終了させ、テスト終了後に goroutine が残らないようにする (既存の `os.Create` 失敗の経路と同じ扱い)。
+  - `server_test.go` の `TestServerOggFileOutput` と同じ形 (本物の HTTP/2 クライアントと h2c サーバー、`-service aws`、空のボディ、`DisableSilentPacket: true`) で、`sora-session-id` を `../escaped`、`sora-connection-id` を `x` にしたリクエストを送る。次を確認する。
+    - ステータスコードが 500 で、ボディが `{"message":"Internal Server Error"}` であること。`writeJSONError` は末尾に改行を付けるため、期待する文字列は改行込みの `{"message":"Internal Server Error"}\n` になる (`assert.JSONEq` か改行込みの `assert.Equal` で比較する)
+    - `os.ReadDir(config.OggDir)` が空であること
+    - `ogg_dir` の親ディレクトリに `escaped-x.ogg` が存在しないこと (`os.Stat` で確認する)。`ogg_dir` は `t.TempDir()` を直接使うと親ディレクトリがテスト用の一時領域になるため、`t.TempDir()` の下に `ogg` サブディレクトリを作って `ogg_dir` に指定し、その親で確認する。
 
 ## 完了条件
 
-- `enable_ogg_file_output = true` のとき、`sora-session-id` または `sora-connection-id` にパスの区切り文字や `..` を含むリクエストで、Ogg ファイルが作成されず、エラーが返る。
-- 上記を確認するテストがある。
+- `enable_ogg_file_output = true` のとき、`sora-session-id` または `sora-connection-id` にパスの区切り文字 (`/` と `\`) または `..` を含むリクエストで、Ogg ファイルが作成されない。
+- 上記のリクエストで、`opus2ogg` が package 非公開の検証用のエラー値を返す。
+- サーバー経由では、`opus2ogg` の失敗をアダプターが受け取り、ステータスコード 500 と `{"message":"Internal Server Error"}` を返す。
+- 上記を確認するテストが 2 つ (直接呼ぶテストとサーバー経由のテスト) ある。サーバー経由のテストは、`ogg_dir` にファイルが作られず、`ogg_dir` の親にも `escaped-x.ogg` が作られないことを確認する。
+- 既存のテスト (`handler_test.go` の `TestOggFileWriting` の `success` と、`server_test.go` の `TestServerOggFileOutput`) が、これまでどおり Ogg ファイルを作成することを確認する。これらのテストが使うヘッダー値 (`C2TFB1QBDS4WD5SX317SWMJ6FM` など) は、区切り文字も `..` も含まないため、検証で弾かれない。
+- `make test` が通る。
