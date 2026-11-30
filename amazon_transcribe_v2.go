@@ -87,7 +87,11 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 
 	var clientLogMode aws.ClientLogMode
 	if c.Debug {
-		clientLogMode = aws.LogSigning | aws.LogRetries | aws.LogRequest | aws.LogRequestWithBody | aws.LogResponse | aws.LogResponseWithBody | aws.LogDeprecatedUsage | aws.LogRequestEventMessage | aws.LogResponseEventMessage
+		// ボディ付きのダンプ (aws.LogRequestWithBody / aws.LogResponseWithBody) は使わない
+		// ストリーミングのボディは io.Pipe で音声が終わるまで EOF に達せず、SDK がボディを
+		// EOF まで読もうとするとリクエストを送信できずに停止する
+		// ボディなしの aws.LogRequest と aws.LogResponse は、ボディをダミーに差し替えるため停止しない
+		clientLogMode = aws.LogSigning | aws.LogRetries | aws.LogRequest | aws.LogResponse | aws.LogDeprecatedUsage | aws.LogRequestEventMessage | aws.LogResponseEventMessage
 	}
 
 	loadOptions := []func(*config.LoadOptions) error{
