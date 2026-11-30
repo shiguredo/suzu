@@ -1,7 +1,7 @@
 # 1 バイトの音声パケットで Ogg への書き込みが panic してプロセスが終了する
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-11-30
 - Branch: feature/fix-ogg-writer-short-packet-panic
 - Polished: 2026-11-23
 
@@ -36,3 +36,17 @@
 
 - 長さが 0 のパケットと、1 バイトで code 3 のパケットを `Write` に渡しても panic せず、エラーが返る。
 - 上記の単体テストと、任意のペイロードで panic しないことを確認する fuzz テストがある。
+
+## 解決方法
+
+- `oggwriter_ext.go` の `(*OggWriter).Write` で、TOC バイトを読む前にペイロードの長さを確認するようにした
+  - 長さが 0 のペイロードは `payload[0]` を読まずに `errEmptyOpusPayload` を返す
+  - code 3 で 2 バイト未満のペイロードは `payload[1]` を読まずに `errShortOpusPayload` を返す
+  - 長さが 1 以上で code が 0 から 2 のパケットは、従来どおりエラーにせずに書き込む
+- 不要だった `payload[0:]` のスライスを削除した
+- `opus2ogg` と `createSpeechHandler` は変更していない。`Write` のエラーは既存の `oggWriter.CloseWithError` の経路で読み手に伝わる
+- `oggwriter_ext_test.go` を追加した
+  - `TestOggWriterWriteShortPayload` で、長さ 0 と 1 バイトの code 3 が panic せずにエラーを返し、エラー時にページを書かないことを確認する
+  - 1 バイトの code 0 と 2 バイトの code 3 が従来どおり書き込めることを確認する
+  - `FuzzOggWriterWrite` で、任意のペイロード (長さ 0 を含む) で panic しないことを確認する。シードは `{0x03}`、`silentPacket()`、`{0x00}`、空のバイト列
+- `make test` (`go test -v --race`)、`go vet`、`gofmt`、`staticcheck` は問題なし。`go test -fuzz FuzzOggWriterWrite -fuzztime 30s` も panic せずに通った
