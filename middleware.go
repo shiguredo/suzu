@@ -119,41 +119,69 @@ func newMainHandler(mux *http.ServeMux, trailingSlashRemoval bool) http.Handler 
 // jsonErrorRouter は http.ServeMux の 404 / 405 の応答を JSON に置き換える http.Handler
 // ServeMux はエラー応答を書き換えられる形で返さないため、バッファせずに応答の形式だけを差し替える
 // ハンドラーが書く正常系の応答には関与しないため、ストリーミングの逐次送信にも影響しない
+//
+// 404 / 405 を JSON にする理由は、echo を使用していた頃の応答形式にそろえるため
+// ハンドラーが返したエラーは errorHandlerFunc が JSON にするが、404 / 405 は ServeMux が
+// ハンドラーを通さずに自分で書くため、この層で差し替える必要がある
+//
+// バッファ方式を採らない理由は、ResponseWriter を差し替えると次が壊れるため
+//   - errorHandlerFunc が w.(*responseWriter) に失敗し、アクセスログの error が失われる
+//   - createSpeechHandler の flushResponse が結果を逐次送信できなくなる
+//
+// そのため、正常系は ServeMux にそのまま処理させ、404 / 405 のときだけ応答を横取りする
 type jsonErrorRouter struct {
 	mux *http.ServeMux
 }
 
 // newJSONErrorRouter は mux をラップした jsonErrorRouter を生成する
+// メインサーバーと Exporter のどちらの ServeMux にも同じように使える
 func newJSONErrorRouter(mux *http.ServeMux) *jsonErrorRouter {
 	return &jsonErrorRouter{mux: mux}
 }
 
 // ServeHTTP は mux にルーティングし、404 / 405 の応答だけを JSON に置き換える
+//
+// 処理は次の 3 段階に分かれる
+//  1. ServeMux にルーティングさせ、ルートに一致したかをパターンで判定する
+//  2. 一致しなかった場合に限り、ServeMux が書く応答を受け取ってステータスコードを調べる
+//  3. 404 / 405 なら本文を JSON に差し替え、それ以外 (307 など) は受け取った応答をそのまま送る
+//
+// 1 と 3 の両方で判定しているのは、パターンの有無だけでは 404 / 405 と 307 を区別できないため
 func (rt *jsonErrorRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Handler はリクエストを書き換えないため、mux が r.Pattern を設定する経路は ServeHTTP のまま使う
-	// マッチしない場合は、404 か 405 の応答を書くハンドラーと空のパターンが返る
-	// 307 のリダイレクトもパターンが空になる場合があるため、404 / 405 のハンドラーかどうかを判定して除外する
+	// 【1】ルートに一致したかをパターンで判定する
+	// Handler はリクエストを書き換えないため、r.Pattern を設定する必要がある場合は ServeMux の ServeHTTP を使う
+	// ルートに一致した場合は、ハンドラーが書く応答にこの層は関与しない
+	// 一致しない場合は、404 か 405 の応答を書くハンドラーと空のパターンが返る
+	// ただし 307 のリダイレクトもパターンが空で返る場合があるため、この時点では 404 / 405 と断定できない
 	h, pattern := rt.mux.Handler(r)
 	if pattern != "" {
 		rt.mux.ServeHTTP(w, r)
 		return
 	}
 
-	// 実際に書かれる応答を受け取って、404 / 405 だった場合だけ本文を JSON に差し替える
-	// 404 / 405 は ServeMux が固定の応答を書くため、ヘッダーの Allow もこの結果からそのまま使える
+	// 【2】ServeMux が実際に書く応答を受け取り、ステータスコードを調べる
+	// 404 / 405 と 307 は、ServeMux が内部で生成するハンドラーとリダイレクト用のハンドラーでしか区別できない
+	// 型や関数の同一性では判定できないため、実際に書かせてステータスコードを読む
+	// これらのハンドラーはリクエストを使わずに固定の応答を書くため、ここで呼んでも副作用はない
+	// クライアントへの送信はまだ行わず、判定が終わってから書き出す
 	rec := &errorResponseRecorder{header: make(http.Header)}
 	h.ServeHTTP(rec, r)
 
+	// 【3】ステータスコードで振り分ける
 	switch rec.status {
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
-		// 307 のリダイレクトはパターンが空になる場合があるため、ここで除外する
+		// 307 のリダイレクトはここに来ないため、パターンが空でも誤って JSON にすることはない
+		// ServeMux が書いたヘッダーを引き継いでから JSON を書く
+		// 405 の Allow ヘッダーは ServeMux が組み立てたものなので、handleRoute の値を作り直す必要はない
+		// text/plain の Content-Type と nosniff は writeJSONError が削除する
 		for k, v := range rec.header {
 			w.Header()[k] = v
 		}
 		writeJSONError(w, rec.status)
 	default:
-		// 404 / 405 以外の応答は、受け取った内容をそのまま送信する
-		// ハンドラーを通した経路のため、この経路には通常は到達しない
+		// 404 / 405 以外の応答 (正規化されていないパスへの 307 リダイレクトなど) は、受け取った内容をそのまま送信する
+		// 307 は Location ヘッダーと HTML の本文を持つリダイレクト応答として、クライアントに届く
+		// 現在のルート構成でパターンが空になるのは 404 / 405 / 307 の 3 つだけのため、この経路に来るのは 307 のみ
 		rec.writeTo(w)
 	}
 }
@@ -161,6 +189,9 @@ func (rt *jsonErrorRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // errorResponseRecorder は、ServeMux が 404 / 405 のときに書く応答を受け取る http.ResponseWriter
 // 応答のヘッダー、ステータスコード、本文を一時的に保持する
 // 本文は JSON に差し替えるため使わないが、404 / 405 以外の応答が来た場合に備えて保持する
+//
+// クライアントへの送信は行わず、jsonErrorRouter が応答の内容を判定してから書き出す
+// そのため、この型は「実際の送信を後回しにするための一時的な置き場」の役割を持つ
 type errorResponseRecorder struct {
 	header http.Header
 	status int
@@ -168,11 +199,13 @@ type errorResponseRecorder struct {
 }
 
 // Header はレスポンスヘッダーを返す
+// 405 の Allow ヘッダーも、このヘッダーを通して保持される
 func (r *errorResponseRecorder) Header() http.Header {
 	return r.header
 }
 
 // WriteHeader は最初に書かれたステータスコードを記録する
+// net/http と同じく、2 回目以降のステータスコードは無視する
 func (r *errorResponseRecorder) WriteHeader(code int) {
 	if r.status == 0 {
 		r.status = code
@@ -181,6 +214,7 @@ func (r *errorResponseRecorder) WriteHeader(code int) {
 
 // Write は本文を保持する
 // ステータスコードを書かずに本文を書いた場合は 200 として記録する
+// WriteHeader を呼ばずに Write を呼んだ場合に net/http が 200 を送信する挙動に合わせている
 func (r *errorResponseRecorder) Write(b []byte) (int, error) {
 	r.WriteHeader(http.StatusOK)
 	r.body = append(r.body, b...)
@@ -188,6 +222,7 @@ func (r *errorResponseRecorder) Write(b []byte) (int, error) {
 }
 
 // writeTo は保持したヘッダー、ステータスコード、本文を w に書き出す
+// 404 / 405 以外の応答を、受け取ったとおりにクライアントへ送るために使う
 func (r *errorResponseRecorder) writeTo(w http.ResponseWriter) {
 	for k, v := range r.header {
 		w.Header()[k] = v
