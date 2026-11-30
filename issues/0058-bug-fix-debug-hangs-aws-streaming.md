@@ -1,7 +1,7 @@
 # debug = true で Amazon Transcribe に接続するとハンドラーが戻らない
 
 - Created: 2026-11-25
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-11-30
 - Branch: feature/fix-debug-hangs-aws-streaming
 - Polished: 2026-11-30
 
@@ -85,3 +85,14 @@ Go 1.27.4 の `httputil.DumpRequestOut` で、`ContentLength = -1` の `io.Pipe`
 - `CHANGES.md` の `develop` に `[FIX]` として、`debug = true` のとき Amazon Transcribe との接続が止まる不具合を修正したことを追記する。原因が未特定のため、依存ライブラリの更新が原因だという断定は書かない
 - `config_example.ini` の `debug` は現在説明コメントが無いため、Amazon Transcribe のログにリクエストとレスポンスのボディを含めない旨を補足する
 - `opus2ogg` のヘッダー書き込みのタイミング見直しは本 issue では扱わない。ログ設定に依存しない構造にする余地はあるが、別目的のため別 issue とする
+
+## 解決方法 (実装)
+
+- `amazon_transcribe_v2.go` の `NewAmazonTranscribeClientV2` で、`debug` が有効なときの `clientLogMode` から `aws.LogRequestWithBody` と `aws.LogResponseWithBody` を外した。ボディ付きのダンプを使わない理由はコメントで補足している
+- `aws.LogSigning`、`aws.LogRetries`、`aws.LogRequest`、`aws.LogResponse`、`aws.LogDeprecatedUsage`、`aws.LogRequestEventMessage`、`aws.LogResponseEventMessage` は残した
+- `amazon_transcribe_v2_test.go` の `TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode` に、ボディ付きのフラグが立っていないことと、残すフラグが立っていることの検証を追加した
+- `Debug` が false のときに `ClientLogMode` が 0 になることを確認する `TestNewAmazonTranscribeClientV2_WithoutDebug_DisablesLogMode` を追加した。`0` であることが「すべての種別のログが無効」を意味する理由を、アサーションのコメントに記載した
+- `CHANGES.md` の `develop` の `[FIX]` に、`debug` を true にしていると Amazon Transcribe との接続が停止する不具合を修正したことを追記した。原因が未特定のため、依存ライブラリの更新が原因だという断定は書いていない
+- `config_example.ini` に `debug` の説明を追加した。サービスに関係なくデバッグログを切り替える設定であることと、AWS を使用するときに AWS SDK のログも出力されることを記載した
+- 修正前の挙動は、`ContentLength` が -1 の `io.Pipe` をボディにした `httputil.DumpRequestOut` で `body = true` にすると返らず、`body = false` では即座に返ることで確認した
+- `go test .`、`go vet .`、`staticcheck .`、`gofmt -l` はいずれも問題なし。AWS への実接続での確認は実施していない
