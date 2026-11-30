@@ -1,9 +1,28 @@
 package suzu
 
-import "github.com/pion/rtp/codecs"
+import (
+	"errors"
 
+	"github.com/pion/rtp/codecs"
+)
+
+// errEmptyOpusPayload は、長さが 0 の Opus ペイロードを受け取ったときのエラー
+var errEmptyOpusPayload = errors.New("empty opus payload")
+
+// errShortOpusPayload は、code 3 の Opus ペイロードに必要な長さがないときのエラー
+var errShortOpusPayload = errors.New("code 3 opus payload requires 2 bytes or more")
+
+// Write は Opus パケットを 1 ページとして書き込む
+// ペイロードの長さが不足している場合は、インデックスの範囲外参照で panic させずにエラーを返す
+// この関数は opus2ogg の goroutine から呼ばれ、recover されないため、panic するとプロセス全体が終了する
 func (i *OggWriter) Write(opusPacket *codecs.OpusPacket) error {
-	payload := opusPacket.Payload[0:]
+	payload := opusPacket.Payload
+
+	// TOC バイトを読む前に、ペイロードが空でないことを確認する
+	if len(payload) == 0 {
+		return errEmptyOpusPayload
+	}
+
 	toc := payload[0]
 	config := (toc & 0xf8) >> 3
 	c := toc & 0x03
@@ -15,6 +34,11 @@ func (i *OggWriter) Write(opusPacket *codecs.OpusPacket) error {
 	case 1, 2:
 		count = 2
 	case 3:
+		// code 3 は 2 つ目のバイトにフレーム数を格納するため、2 バイト以上必要とする
+		if len(payload) < 2 {
+			return errShortOpusPayload
+		}
+
 		m := payload[1] & 0x3f
 		count = uint64(m)
 	}
