@@ -180,7 +180,8 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 									Str("channel_id", h.SoraChannelID).
 									Str("connection_id", h.SoraConnectionID).
 									Msg("retry")
-								reader.Close()
+								// Handle がエラーを返した場合、戻り値の reader は nil であり閉じるリソースはない
+								// 外部サービスとの接続に成功した後に切断されて再接続する分岐の reader.Close() は、接続に成功した reader を閉じているため必要
 								cancelServiceHandler()
 								continue
 							case _, ok := <-opusCh:
