@@ -1,7 +1,7 @@
 # リトライ対象のエラーで外部サービスへの接続をリトライすると panic する
 
 - Created: 2026-11-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-01
 - Branch: feature/fix-retry-nil-reader-panic
 - Polished: 2026-12-01
 
@@ -59,3 +59,20 @@
 - `make test` が通る。
 - 再現手順 (`max_retry = 1`、`retry_interval_ms = 0`、Amazon Transcribe が 429) で、panic せずに処理が終わることを手動で確認する。この確認はテストでは行わない。
 - 決めたエラーを返すテスト専用のサービスハンドラーと、429 を返すテスト用のサーバーを追加していない。
+
+## 解決方法
+
+- `handler.go` のリトライのタイマーが発火した `case <-retryTimer.C:` の分岐から `reader.Close()` を削除した。削除した理由と、もう一方の `reader.Close()` を残す理由をコメントに残した。
+- `Handle` がエラーを返す場合、戻り値の `reader` は nil のため、閉じるリソースはない。
+  - `AmazonTranscribeV2Handler.Handle` と `SpeechToTextHandler.Handle` は、`opus2ogg` の失敗も `Start` の失敗もすべて `return nil, err` を返す。
+  - `TestHandler.Handle` と `PacketDumpHandler.Handle` は、成功した場合だけ `reader` を返す。
+  - そのため、リトライ分岐に到達する時点で `reader` が実体を持つことはない。
+- 次の `reader.Close()` は変えていない。
+  - `defer reader.Close()` は、接続に成功した reader を閉じる。
+  - `ErrServerDisconnected` の分岐は、接続に成功した reader を閉じて再接続する。
+- テストは追加していない。issue の設計方針どおり、テスト専用のサービスハンドラーと 429 を返すテスト用のサーバーは追加していない。確認は次の手動の再現と、削除した行がリトライの分岐の 1 行だけであることのレビューで行った。
+- 一時的なテストで、修正前後の挙動を確認した。テストは確認後に削除し、リポジトリには残していない。
+  - 修正前は、429 を 1 回返すハンドラーと `retry_interval_ms = 0` で、`runtime error: invalid memory address or nil pointer dereference` の panic が起きた。
+  - 修正後は同じ条件で panic せず、ステータスコード 200 で終わった。
+- `make test` (`go test -v --race`)、`go vet`、`gofmt`、`staticcheck` は問題なし。
+- リトライした試行で結果をクライアントに送信できない問題 (試行間で `serviceHandlerCtx` を共有して cancel している) は、この issue では扱わない。
