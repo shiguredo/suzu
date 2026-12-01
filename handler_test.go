@@ -797,6 +797,76 @@ func TestOggFileWriting(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(string(data), "OpusTags"))
 	})
 
+	// sora-session-id と sora-connection-id はクライアントが指定できるため、値にパスの区切り文字や ".." を含む場合は
+	// ogg_dir の外にファイルを作成させず、エラーにする
+	t.Run("invalid file name", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			sessionID    string
+			connectionID string
+		}{
+			// ogg_dir の親ディレクトリを指す値
+			{"session id contains parent directory", "../escaped", "x"},
+			// サブディレクトリを指す値
+			{"session id contains slash", "a/b", "x"},
+			{"session id contains backslash", `a\b`, "x"},
+			// ".." だけでなく、区切り文字を含まない ".." も拒否する
+			{"session id is parent directory marker", "..", "x"},
+			{"connection id contains parent directory", "session", "../escaped"},
+			{"connection id contains slash", "session", "a/b"},
+			{"connection id contains backslash", "session", `a\b`},
+			{"connection id is parent directory marker", "session", ".."},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				oggDir := t.TempDir()
+
+				c := Config{
+					EnableOggFileOutput: true,
+					OggDir:              oggDir,
+				}
+
+				header := soraHeader{
+					SoraChannelID:    "ogg-test",
+					SoraSessionID:    tc.sessionID,
+					SoraConnectionID: tc.connectionID,
+				}
+
+				opusCh := make(chan opus)
+
+				// 検証に失敗すると opus2ogg は io.Pipe を開いたままエラーを返すため、
+				// closeOnDone が io.Pipe を閉じるよう、ctx を終了させてからテストを終える
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+				if !assert.ErrorIs(t, err, errInvalidOggFileName) {
+					return
+				}
+				// ファイルを作らないため、読み手も返さない
+				assert.Nil(t, reader)
+
+				// ogg_dir にファイルが作成されていないこと
+				entries, err := os.ReadDir(oggDir)
+				if err != nil {
+					t.Fatalf("ogg_dir の読み込みに失敗した: %v", err)
+				}
+				assert.Empty(t, entries)
+
+				// ogg_dir の親ディレクトリにもファイルが作成されていないこと
+				parentEntries, err := os.ReadDir(filepath.Dir(oggDir))
+				if err != nil {
+					t.Fatalf("ogg_dir の親ディレクトリの読み込みに失敗した: %v", err)
+				}
+				// t.TempDir() は ogg_dir しか作らないため、親ディレクトリは空のまま
+				for _, entry := range parentEntries {
+					assert.NotEqual(t, "escaped-x.ogg", entry.Name())
+				}
+			})
+		}
+	})
+
 	t.Run("disable_ogg_file_output", func(t *testing.T) {
 		oggDir, err := os.MkdirTemp("", "ogg-")
 		if err != nil {

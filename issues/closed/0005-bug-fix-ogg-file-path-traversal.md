@@ -1,7 +1,7 @@
 # Ogg ファイルの出力で、リクエストヘッダーの値によって ogg_dir の外にファイルを作成できる
 
 - Created: 2026-11-17
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-01
 - Branch: feature/fix-ogg-file-path-traversal
 - Polished: 2026-11-30
 
@@ -55,3 +55,19 @@
 - 上記を確認するテストが 2 つ (直接呼ぶテストとサーバー経由のテスト) ある。サーバー経由のテストは、`ogg_dir` にファイルが作られず、`ogg_dir` の親にも `escaped-x.ogg` が作られないことを確認する。
 - 既存のテスト (`handler_test.go` の `TestOggFileWriting` の `success` と、`server_test.go` の `TestServerOggFileOutput`) が、これまでどおり Ogg ファイルを作成することを確認する。これらのテストが使うヘッダー値 (`C2TFB1QBDS4WD5SX317SWMJ6FM` など) は、区切り文字も `..` も含まないため、検証で弾かれない。
 - `make test` が通る。
+
+## 解決方法
+
+- `handler.go` に `oggFilePath` と `containsPathSeparatorOrParentDir` を追加し、`opus2ogg` はファイル名を組み立てて `os.Create` に渡す直前に `oggFilePath` を呼ぶようにした
+  - `sora-session-id` と `sora-connection-id` のどちらかがパスの区切り文字 (`/` と `\`) または `..` を含む場合は、`errInvalidOggFileName` を返してファイルを作成しない
+  - 検証の失敗は `os.Create` の失敗と同じく `nil, err` を返す。アダプター (`errorHandlerFunc.ServeHTTP`) がステータスコード 500 と `{"message":"Internal Server Error"}` を返し、アクセスログの error に検証用のエラーの文言が出る
+  - 空のヘッダーは、区切り文字も `..` も含まないため、従来どおり検証を通る
+- `handler_test.go` の `TestOggFileWriting` に `invalid file name` サブテストを追加した
+  - `../escaped`、`a/b`、`a\b`、`..` を `sora-session-id` と `sora-connection-id` のそれぞれに入れた 8 ケースで、`errors.Is(err, errInvalidOggFileName)` が成り立つこと、読み手を返さないこと、`ogg_dir` とその親ディレクトリにファイルが作成されないことを確認する
+- `server_test.go` に `TestServerOggFileOutputWithInvalidFileName` を追加した
+  - `TestServerOggFileOutput` と同じ構成 (h2c のクライアント、`-service aws`、空のボディ、`DisableSilentPacket: true`) で `sora-session-id: ../escaped` を送り、ステータスコード 500、本文 `{"message":"Internal Server Error"}\n`、`ogg_dir` が空、`ogg_dir` の親に `escaped-x.ogg` が作成されないことを確認する
+- `make test` (`go test -v --race`)、`go vet`、`gofmt`、`staticcheck` は問題なし
+- 実環境で curl (`--http2-prior-knowledge`) で確認した
+  - `sora-session-id: ../escaped` のリクエストはステータスコード 500 と `{"message":"Internal Server Error"}` になり、`ogg_dir` の外にファイルは作成されない
+  - `sora-session-id: abcdefghijk`、`sora-connection-id: x` のリクエストはステータスコード 200 になり、`ogg_dir` の直下に `abcdefghijk-x.ogg` が作成される
+- クライアントに返るステータスコードは変えない。検証の失敗は既存の `os.Create` の失敗と同じ経路で 500 になる。ヘッダーの値の誤りを 400 として返す対応は、クライアントの誤りに対する応答の設計を伴うため、この issue の範囲外とする

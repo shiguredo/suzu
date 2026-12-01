@@ -409,6 +409,27 @@ func flushResponse(w http.ResponseWriter, h soraHeader) {
 	}
 }
 
+// errInvalidOggFileName は、Ogg ファイルの名前に使うヘッダーの値がパスの区切り文字や ".." を含むときのエラー
+var errInvalidOggFileName = errors.New("sora-session-id and sora-connection-id must not contain path separators or \"..\"")
+
+// oggFilePath は、sora-session-id と sora-connection-id から Ogg ファイルのパスを組み立てる
+// ヘッダーの値はクライアントが指定できるため、ogg_dir の外にファイルを作成させないよう、値にパスの区切り文字と ".." を許可しない
+// path.Join は ".." を正規化するため、区切り文字だけを禁止しても ogg_dir より上のディレクトリを指せる
+func oggFilePath(oggDir string, header soraHeader) (string, error) {
+	if containsPathSeparatorOrParentDir(header.SoraSessionID) || containsPathSeparatorOrParentDir(header.SoraConnectionID) {
+		return "", errInvalidOggFileName
+	}
+
+	fileName := fmt.Sprintf("%s-%s.ogg", header.SoraSessionID, header.SoraConnectionID)
+	return path.Join(oggDir, fileName), nil
+}
+
+// containsPathSeparatorOrParentDir は、値がパスの区切り文字 ("/" と "\\") または ".." を含むかを返す
+// "\\" は Windows でパスの区切り文字として扱われるため、区切り文字として扱う
+func containsPathSeparatorOrParentDir(value string) bool {
+	return strings.ContainsAny(value, "/\\") || strings.Contains(value, "..")
+}
+
 func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelCount uint16, c Config, header soraHeader) (io.ReadCloser, error) {
 	oggReader, oggWriter := io.Pipe()
 
@@ -419,10 +440,11 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 
 	var f *os.File
 	if c.EnableOggFileOutput {
-		fileName := fmt.Sprintf("%s-%s.ogg", header.SoraSessionID, header.SoraConnectionID)
-		filePath := path.Join(c.OggDir, fileName)
+		filePath, err := oggFilePath(c.OggDir, header)
+		if err != nil {
+			return nil, err
+		}
 
-		var err error
 		f, err = os.Create(filePath)
 		if err != nil {
 			return nil, err
