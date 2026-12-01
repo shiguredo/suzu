@@ -3,7 +3,7 @@
 - Created: 2026-11-20
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-ogg-file-descriptor-leak
-- Polished: 2026-11-24
+- Polished: 2026-12-01
 
 ## 目的
 
@@ -34,7 +34,8 @@
 - `opus2ogg` が作成したファイルは、`OggWriter` の生成に失敗した場合も含めて、すべての経路で閉じる。
 - `opus2ogg` の defer で `o.Close()` のエラーを捨てずにログに出す。
 - `OggWriter.Close` を変更するため、`patch/oggwriter.go.patch` と生成される `oggwriter.go` の両方を更新する。`oggwriter.go` は `make patch` で生成されるため、パッチを更新せずに `oggwriter.go` だけを編集しない。
-- `0012-bug-fix-ogg-file-truncated-on-reconnect.md` では、ファイルを `createSpeechHandler` で開き、リクエストの終了時に 1 回だけ閉じる。その場合は `OggWriter.Close` はファイルを閉じず、`createSpeechHandler` が閉じる。この issue では現状の `opus2ogg` がファイルを開くため、`OggWriter.Close` がファイルを閉じる。
+- `0012-bug-fix-ogg-file-truncated-on-reconnect.md` が、ファイルを `createSpeechHandler` で開いてリクエストの終了時に 1 回だけ閉じる設計に変える場合、`opus2ogg` が `OggWriter` にファイルを渡すかどうかに合わせて、ファイルを閉じる場所を決める。この issue は、`opus2ogg` がファイルを開く現状の構成に対して、ファイルが必ず閉じられるようにする。
+  - `0012` を先に実装する場合は、この行を `0012` の設計に合わせて読み替える。
 
 ## 完了条件
 
