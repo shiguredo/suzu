@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/rtp/codecs"
@@ -119,8 +120,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// 読み込み時の追加処理のオプション関数指定
 		packetReaderOptions := newPacketReaderOptions(*s.config)
 
-		opusCh := newOpusChannel(ctx, *s.config, r.Body, packetReaderOptions)
-
+		opusCh, bodyEvent := newOpusChannel(ctx, *s.config, r.Body, packetReaderOptions)
 		serviceHandler, err := getServiceHandler(serviceType, *s.config, h.SoraChannelID, h.SoraConnectionID, sampleRate, channelCount, languageCode, onResultFunc)
 		if err != nil {
 			zlog.Error().
@@ -129,6 +129,64 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 				Str("connection_id", h.SoraConnectionID).
 				Send()
 			return newHTTPError(http.StatusInternalServerError)
+		}
+
+		// リクエストのボディの読み取りのエラーを、Handle の戻りを待たずに切断として扱う
+		// Handle が外部サービスへの接続待ちで止まっている間は、読み取りのエラーが oggReader の
+		// 内側に閉じていて Handle に届かないため、ここで検出したら cancel して Handle を打ち切る
+		//
+		// 外部サービスへ音声を送るサービスだけを対象にする。dump は受信した音声をダンプして
+		// 同じ内容を結果として返すサービスであり、クライアントが音声の送信を終えてボディが
+		// 終わるのが正常な終わり方である。この場合に打ち切ると、結果を返せなくなる。
+		// クライアントの切断を検出する。Handle の戻りを待たずに検出するため、
+		// 通知の読み手を別の goroutine で起動する。
+		//
+		// 通知は 1 回だけの値として受け取るため、readPacket 側が送信で止まることはない。
+		dc := &disconnect{}
+		if isDisconnectDetectTarget(serviceType) {
+			go func() {
+				// 切断として扱うのは、音声の送信の途中で接続が切れた場合だけとする
+				//
+				// io.EOF は、クライアントが音声の送信を終えたこと (ボディの終わり) であり、
+				// 切断ではない。既存のリリース版と同じく、EOF は Handle の戻り値の分類に任せ、
+				// 200 で終わる経路を変えない。
+				//
+				// 通知を受け取る前に ctx が終わった場合も、切断ではないため確定させない。
+				determine := func(err error) bool {
+					if errors.Is(err, io.EOF) {
+						return false
+					}
+					dc.determine(err)
+					return true
+				}
+
+				// ctx の終了を先に見ると、切断の通知と Handle の即時のエラーが
+				// 同時に起きたときに、どちらを結果にするかが実行順で変わる
+				// 通知が来ていれば、ctx が終わっていても切断として確定する
+				select {
+				case err := <-bodyEvent.events():
+					if !determine(err) {
+						return
+					}
+					// 確定を記録してから cancel する。Handle がキャンセル由来の
+					// エラーを返す時点で、切断の原因が確定している状態にする
+					logBodyReadError(err, h)
+					cancel()
+					return
+				default:
+				}
+
+				select {
+				case <-ctx.Done():
+					return
+				case err := <-bodyEvent.events():
+					if !determine(err) {
+						return
+					}
+					logBodyReadError(err, h)
+					cancel()
+				}
+			}()
 		}
 
 		// サーバへの接続・結果の送信処理
@@ -146,6 +204,25 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 
 			reader, err := serviceHandler.Handle(serviceHandlerCtx, opusCh, h)
 			if err != nil {
+				// クライアントの切断が確定している場合は、Handle の戻り値ではなく切断として終了する
+				//
+				// 切断で cancel した場合、Handle が返すエラーはキャンセル由来に変わるため、
+				// そのまま分類すると実行順で結果がぶれる。また、クライアントはすでに接続を
+				// 切っているため、応答を返す先も、外部サービスへ再接続して送る音声もない。
+				//
+				// io.EOF は音声の送信の正常な終わりであり、切断ではないため対象外とする
+				// この場合の Handle の戻り値は、これまでどおり分類する
+				// EOF は確定させないため、ここでの確認は保険として残す
+				if disconnected, cause := dc.result(); disconnected && !errors.Is(cause, io.EOF) {
+					zlog.Debug().
+						Err(cause).
+						Str("channel_id", h.SoraChannelID).
+						Str("connection_id", h.SoraConnectionID).
+						Msg("CLIENT-DISCONNECTED")
+					w.WriteHeader(http.StatusOK)
+					return nil
+				}
+
 				// EOF の場合は、クライアントとの接続が切れたため終了
 				if errors.Is(err, io.EOF) {
 					w.WriteHeader(http.StatusOK)
@@ -544,10 +621,91 @@ type opus struct {
 	Err     error
 }
 
+
+// isDisconnectDetectTarget は、クライアントの切断を検出するサービスかを返す
+//
+// 外部サービスへ音声を送るサービスだけを対象とする。dump と test は、受信した音声を
+// 結果として返すサービスであり、クライアントが音声の送信を終えてボディが終わるのが
+// 正常な終わり方である。切断として打ち切ると、結果を返せなくなる。
+func isDisconnectDetectTarget(serviceType string) bool {
+	return serviceType == "aws" || serviceType == "gcp"
+}
+
+// disconnect は、クライアントの切断の検出結果を 1 回だけ確定させる
+//
+// 検出した原因を確定してから ctx を cancel するために使う。確定は cancel() より先に行うため、
+// Handle がキャンセル由来のエラーを返した時点では、必ず determine 済みである。
+// これにより、Handle の戻り値がキャンセル由来かどうかで結果がぶれない。
+type disconnect struct {
+	mu   sync.Mutex
+	err  error
+	done bool
+}
+
+// determine は最初に確定した原因だけを残す。複数回呼んでも安全
+func (d *disconnect) determine(err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.done {
+		return
+	}
+	d.err = err
+	d.done = true
+}
+
+// result は確定したかと、確定した原因を返す
+func (d *disconnect) result() (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.done, d.err
+}
+
+// logBodyReadError は、リクエストのボディの読み取りのエラーで切断を検出したことを記録する
+//
+// debug ではなく info で残すのは、切断はリクエストの失敗として扱うためである
+// アクセスログだけでは、読み取りのエラーで打ち切ったことが分からない
+func logBodyReadError(err error, h soraHeader) {
+	zlog.Info().
+		Err(err).
+		Str("channel_id", h.SoraChannelID).
+		Str("connection_id", h.SoraConnectionID).
+		Msg("BODY-READ-FAILED")
+}
+
+// bodyReadEvent は、リクエストのボディの Read が返したエラーの通知
+//
+// channel ではなく、1 回だけ書き込める通知を使う。読み手がいない状態でも書き込みで
+// 止まることはなく、読み手は通知された後に取り出せる。
+// channel を使うと、読み手がいないまま送信側が止まる (または送信を諦める) ことになり、
+// opusCh の読み手が止まっている状態で切断を検出できなくなる。
+type bodyReadEvent struct {
+	once sync.Once
+	ch   chan error
+}
+
+// newBodyReadEvent は、通知を受け取る *bodyReadEvent を返す
+func newBodyReadEvent() *bodyReadEvent {
+	return &bodyReadEvent{ch: make(chan error, 1)}
+}
+
+// notify は最初の 1 回だけエラーを通知する。読み手がいなくても止まらない
+func (e *bodyReadEvent) notify(err error) {
+	e.once.Do(func() { e.ch <- err })
+}
+
+// events は通知を受け取る channel を返す
+func (e *bodyReadEvent) events() <-chan error {
+	return e.ch
+}
+
 // 受信した Payload を読み込み、オプション関数に従った opus データを受け取る channel を返す
-func newOpusChannel(ctx context.Context, c Config, r io.ReadCloser, fs []packetReaderOption) chan opus {
+//
+// あわせて、リクエストのボディの読み取りのエラーを通知する *bodyReadEvent を返す
+// 呼び出し元は、外部サービスへの接続待ちで Handle が止まっている間も、events() で切断を検出できる
+func newOpusChannel(ctx context.Context, c Config, r io.ReadCloser, fs []packetReaderOption) (chan opus, *bodyReadEvent) {
 	// 受信した Payload を読み込み、読み込んだデータを受け取る channel を返す
-	packetCh := readPacket(ctx, r)
+	// 通知先はオプション関数の連鎖の外側で返し、packetReaderOption のシグネチャは変えない
+	packetCh, bodyEvent := readPacket(ctx, r)
 	opusCh := packetCh
 
 	// 読み込み時の追加処理を順番に適用する
@@ -555,12 +713,16 @@ func newOpusChannel(ctx context.Context, c Config, r io.ReadCloser, fs []packetR
 		opusCh = f(ctx, c, opusCh)
 	}
 
-	return opusCh
+	return opusCh, bodyEvent
 }
 
 // 受信した Payload を読み込み、読み込んだデータを受け取る channel を返す
-func readPacket(ctx context.Context, opusReader io.ReadCloser) chan opus {
+//
+// あわせて、リクエストのボディの Read が返したエラーを通知する *bodyReadEvent を返す
+// PAYLOAD-TOO-LARGE のようにオプション関数が作るエラーは切断ではないため通知しない
+func readPacket(ctx context.Context, opusReader io.ReadCloser) (chan opus, *bodyReadEvent) {
 	ch := make(chan opus)
+	bodyEvent := newBodyReadEvent()
 
 	// コンテキストが閉じられたときに opusReader を閉じる
 	closeOnDone(ctx, opusReader)
@@ -578,6 +740,11 @@ func readPacket(ctx context.Context, opusReader io.ReadCloser) chan opus {
 			buf := make([]byte, FrameSize)
 			n, err := opusReader.Read(buf)
 			if err != nil {
+				// ch の読み手がいてもいなくても止まらないよう、送信ではなく記録する
+				// Handle は oggReader を通して読み取りのエラーを受け取るため、記録しても
+				// 既存の読み取りのエラーの伝わり方は変わらない
+				bodyEvent.notify(err)
+
 				select {
 				case <-ctx.Done():
 					return
@@ -598,7 +765,7 @@ func readPacket(ctx context.Context, opusReader io.ReadCloser) chan opus {
 		}
 	}()
 
-	return ch
+	return ch, bodyEvent
 }
 
 func silentPacket() []byte {
