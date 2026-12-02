@@ -297,3 +297,56 @@ func setAwsEnvForTest(t *testing.T, endpoint string) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 }
+
+// TestCreateSpeechHandlerTreatsEOFAsNormalEnd は、クライアントが音声を送らずに
+// ボディを終えた場合に、切断として扱わず既存どおり 200 で終わることを確認する
+//
+// io.EOF は音声の送信の正常な終わりであり、切断ではない。Handle が io.EOF を返せば、
+// 既存のリリース版と同じく 200 で終わる。切断として確定して打ち切ると、この経路の
+// 結果が実行順で変わってしまう。
+func TestCreateSpeechHandlerTreatsEOFAsNormalEnd(t *testing.T) {
+	// 送信先は AWS のエンドポイントに到達させないため、応答を返さないローカルの宛先にする
+	setAwsEnvForTest(t, startSilentServerForTest(t))
+
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		AwsRegion:           "us-east-1",
+		DisableSilentPacket: true,
+	}
+	s, err := NewServer(&config, "aws")
+	if err != nil {
+		t.Fatalf("サーバーの生成に失敗した: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	handleRoute(mux, http.MethodPost, "/speech", s.createSpeechHandler("aws", nil), false)
+	handler := newMainHandler(mux, true)
+
+	// 音声を 1 つも送らずに、すぐボディを終える
+	req := httptest.NewRequest(http.MethodPost, "/speech", http.NoBody)
+	req.Header.Set("sora-channel-id", "test-channel-id")
+	req.Header.Set("sora-session-id", "test-session-id")
+	req.Header.Set("sora-connection-id", "test-connection-id")
+	req.Header.Set("sora-audio-streaming-language-code", "ja-JP")
+	req.Proto = "HTTP/2.0"
+	req.ProtoMajor = 2
+	req.ProtoMinor = 0
+	recorder := httptest.NewRecorder()
+
+	handlerDone := make(chan struct{})
+	go func() {
+		defer close(handlerDone)
+		handler.ServeHTTP(recorder, req)
+	}()
+
+	// AWS の応答待ちでは Handle が戻らないため、ここでは戻ることだけを待たない
+	// 空のボディでは、SDK に到達する前に opus2ogg が io.EOF で閉じる
+	select {
+	case <-handlerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("音声を送らずにボディを終えたのに、ハンドラーが戻らなかった")
+	}
+
+	// 既存のリリース版と同じく、EOF は 200 で終わる
+	assert.Equal(t, http.StatusOK, recorder.Code, "ステータスコード")
+}

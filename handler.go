@@ -145,12 +145,29 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		dc := &disconnect{}
 		if isDisconnectDetectTarget(serviceType) {
 			go func() {
+				// 切断として扱うのは、音声の送信の途中で接続が切れた場合だけとする
+				//
+				// io.EOF は、クライアントが音声の送信を終えたこと (ボディの終わり) であり、
+				// 切断ではない。既存のリリース版と同じく、EOF は Handle の戻り値の分類に任せ、
+				// 200 で終わる経路を変えない。
+				//
+				// 通知を受け取る前に ctx が終わった場合も、切断ではないため確定させない。
+				determine := func(err error) bool {
+					if errors.Is(err, io.EOF) {
+						return false
+					}
+					dc.determine(err)
+					return true
+				}
+
 				// ctx の終了を先に見ると、切断の通知と Handle の即時のエラーが
 				// 同時に起きたときに、どちらを結果にするかが実行順で変わる
 				// 通知が来ていれば、ctx が終わっていても切断として確定する
 				select {
 				case err := <-bodyEvent.events():
-					dc.determine(err)
+					if !determine(err) {
+						return
+					}
 					// 確定を記録してから cancel する。Handle がキャンセル由来の
 					// エラーを返す時点で、切断の原因が確定している状態にする
 					logBodyReadError(err, h)
@@ -163,7 +180,9 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 				case <-ctx.Done():
 					return
 				case err := <-bodyEvent.events():
-					dc.determine(err)
+					if !determine(err) {
+						return
+					}
 					logBodyReadError(err, h)
 					cancel()
 				}
@@ -193,6 +212,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 				//
 				// io.EOF は音声の送信の正常な終わりであり、切断ではないため対象外とする
 				// この場合の Handle の戻り値は、これまでどおり分類する
+				// EOF は確定させないため、ここでの確認は保険として残す
 				if disconnected, cause := dc.result(); disconnected && !errors.Is(cause, io.EOF) {
 					zlog.Debug().
 						Err(cause).
