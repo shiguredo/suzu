@@ -1,7 +1,7 @@
 # 外部サービスへの接続待ちの間、クライアントの切断を検出できない
 
 - Created: 2026-11-30
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-02
 - Branch: feature/fix-detect-client-disconnect-while-connecting
 - Polished: 2026-12-01
 
@@ -68,6 +68,9 @@
 - 読み手は `r.Body` の `Close` を呼ばず、閉じるのは `readPacket` が起動した `closeOnDone` に任せる。`Close` を二重にしない。
 - 読み手は、`ctx` の終了時にも終了する。通知が来ていないまま `ctx` が終わった場合は、切断ではないため原因を確定させない。
 - 通知と `ctx` の終了が同時に起きうる。その場合は、通知が来ていれば切断として確定させる。通知が来ていなければ `ctx` の終了として扱う。
+- `io.EOF` は切断として確定させない。`io.EOF` はクライアントが音声の送信を終えたこと (ボディの終わり) であり、切断ではない。
+  - この場合、通知の読み手は確定も `cancel()` も行わずに終了する。`Handle` の戻り値はこれまでどおり `createSpeechHandler` で分類し、`errors.Is(err, io.EOF)` の分岐で 200 で終わる。
+  - リリース版 (`2026.2.4`) でも、`Handle` が `io.EOF` を返した場合は 200 で終わる。切断として打ち切ると、音声を送らずにボディを終えた接続の結果が実行順でぶれるため、リリース版の挙動に合わせる。
 
 ### 切断の検出後に戻るもの
 
@@ -154,6 +157,25 @@
     - ハンドラーが return することを、タイムアウト付きで確認する。
     - アクセスログは、`main_test.go` の `captureLog` と `logEntries` と `findLogs` で `POST` の行を確認する。`zlog` の出力先を直接差し替えない (`main_test.go` の `TestMain` のコメントにあるとおり、データ競合になる)。
   - `opus2ogg` を直接呼び、`ctx` の終了で goroutine が終了することを確認する。このテストは `opus2ogg` の戻り値の `oggReader` を持っているため、それを読み続ける goroutine を置ける (既存の `TestOggFileWriting` の `success` と同じ形)。ハンドラーのテストとは別のテストである。`opusCh` に 1 つ `opus` を送ってから `ctx` を cancel し、`oggReader` の読み取りが終わることを確認する。
-- `readPacket` の goroutine の終了は、`readPacket` が通知用の channel を閉じたことを、`newOpusChannel` を呼ぶテストで確認する (`opusCh` の close は `optionSilentPacket` などが先に閉じる場合があるため、終了の判定には使わない)。
 - `receiveFirstAudioData` で止まっている段階は、この issue の対象外とする。この段階で `Handle` が戻るのは、`opus2ogg` が `opus{Err: ...}` を受けて `oggWriter` を閉じる経路と、`ctx` の cancel による経路の両方があるため、通知の経路が効いたかを区別できない。
 - `make test` が通る。
+
+## 解決方法
+
+- `handler.go` の `readPacket` は、リクエストのボディの `Read` のエラーを 1 回だけ書き込める `*bodyReadEvent` に通知する。読み手がいなくても送信で止まらないため、`opusCh` の読み手の有無に影響されない。
+  - 通知した後も、これまでどおり `opus{Err: ...}` を `opusCh` に送る。`Handle` が読む `oggReader` までにエラーが伝わる既存の挙動は変えない。
+- `handler.go` の `newOpusChannel` は、`opusCh` に加えて `*bodyReadEvent` を返す。`packetReaderOption` のシグネチャは変えない。
+- `handler.go` の `createSpeechHandler` は、`isDisconnectDetectTarget` が真のサービス (`aws` / `gcp`) で通知の読み手を起動する。
+  - 通知を受け取ったら、`disconnect` に原因を確定し、`BODY-READ-FAILED` を記録してから `cancel()` を呼ぶ。確定を `cancel()` より先に行うことで、`Handle` がキャンセル由来のエラーを返しても結果がぶれない。
+  - `io.EOF` は切断ではないため確定せず、`cancel()` も呼ばない。この場合は `Handle` の戻り値をこれまでどおり分類する。
+  - `Handle` の戻り値を見る前に `disconnect` の確定を確認し、確定していれば切断として `http.StatusOK` で終了する。`Handle` のリトライと `SuzuError` のステータスは適用しない。
+- `dump` と `test` は、受信した音声を結果として返すサービスであり、ボディの終わりが正常な終わり方であるため対象外とする。
+- テストは次のとおり追加した (`handler_disconnect_test.go`、`handler_test.go`)。
+  - `TestNewOpusChannelReadErrorNotifies`: `opusCh` を読まなくても通知が届くことを確認する。
+  - `TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting`: `aws` の接続の応答待ちの間にボディをエラーにすると `BODY-READ-FAILED` が記録されることを確認する。
+  - `TestCreateSpeechHandlerIgnoresBodyErrorForNonTargetService`: `dump` と `test` では打ち切らないことを確認する。
+  - `TestCreateSpeechHandlerTreatsEOFAsNormalEnd`: 音声を送らずにボディを終えた場合に 200 で終わることを確認する。
+  - `TestOpus2OggContextCancelEndsGoroutine`: `opus2ogg` の ctx の終了で goroutine が終了することを確認する。
+- AWS の接続の応答待ちで `cancel()` しても `Handle` が戻らない問題は、この issue の範囲外とし、`issues/0063-bug-fix-transcribe-body-pipe-blocks-handle.md` で扱う。
+- 接続の応答ヘッダーの待ちに上限がない問題は、`issues/0062-add-aws-response-header-timeout-default.md` で扱う。
+- ステータスコードに 0 が入る問題は、`issues/0061-bug-fix-status-code-zero-response.md` で扱う。
