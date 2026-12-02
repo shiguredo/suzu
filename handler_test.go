@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -98,7 +99,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			for {
 				select {
@@ -126,7 +127,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			count := 0
 		L:
@@ -164,7 +165,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh := newOpusChannel(ctx, c, &r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
 
 		L:
 			for {
@@ -193,7 +194,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			count := 0
 		L:
@@ -226,7 +227,7 @@ func TestOpusPacketReader(t *testing.T) {
 
 			// silent packet 無効化
 			packetReaderOptions := []packetReaderOption{}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			for {
 				select {
@@ -252,7 +253,7 @@ func TestOpusPacketReader(t *testing.T) {
 
 			// silent packet 無効化
 			packetReaderOptions := []packetReaderOption{}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			count := 0
 		L:
@@ -285,7 +286,7 @@ func TestOpusPacketReader(t *testing.T) {
 			ctx := t.Context()
 
 			packetReaderOptions := []packetReaderOption{}
-			opusCh := newOpusChannel(ctx, c, &r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
 
 		L:
 			for {
@@ -311,7 +312,7 @@ func TestOpusPacketReader(t *testing.T) {
 			ctx := t.Context()
 
 			packetReaderOptions := []packetReaderOption{}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 		L:
 			for {
@@ -341,7 +342,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionReadPacketWithHeader,
 			}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			for {
 				select {
@@ -367,7 +368,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionReadPacketWithHeader,
 			}
-			opusCh := newOpusChannel(ctx, c, &r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
 
 		L:
 			for {
@@ -395,7 +396,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionReadPacketWithHeader,
 			}
-			opusCh := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 		L:
 			for {
@@ -623,7 +624,7 @@ func TestOggFileWriting(t *testing.T) {
 
 		ctx := t.Context()
 
-		opusCh := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
+		opusCh, _ := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
 
 		header := soraHeader{
 			SoraChannelID:    "ogg-test",
@@ -674,7 +675,7 @@ func TestOggFileWriting(t *testing.T) {
 
 		ctx := t.Context()
 
-		opusCh := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
+		opusCh, _ := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
 
 		header := soraHeader{
 			SoraChannelID:    "ogg-test",
@@ -1011,4 +1012,107 @@ func TestReceiveFirstAudioData(t *testing.T) {
 			}
 		}
 	})
+}
+
+// blockingReadCloserForTest は、Close されるまで Read がブロックし、Close されたら io.ErrClosedPipe を返す io.ReadCloser
+// r.Body のブロックを再現するための最小の部品であり、サービスハンドラーを置き換えるものではない
+type blockingReadCloserForTest struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newBlockingReadCloserForTest() *blockingReadCloserForTest {
+	return &blockingReadCloserForTest{closed: make(chan struct{})}
+}
+
+// Read は Close されるまでブロックし、Close されたら io.ErrClosedPipe を返す
+func (r *blockingReadCloserForTest) Read([]byte) (int, error) {
+	<-r.closed
+	return 0, io.ErrClosedPipe
+}
+
+// Close は Read を終わらせる。複数回呼んでも安全
+func (r *blockingReadCloserForTest) Close() error {
+	r.once.Do(func() { close(r.closed) })
+	return nil
+}
+
+// TestNewOpusChannelReadErrorNotifies は、リクエストのボディの読み取りのエラーが
+// *bodyReadEvent で通知されることを確認する
+//
+// opusCh を読まない状態でも通知され、readPacket の goroutine が送信で止まらないことを確認する。
+func TestNewOpusChannelReadErrorNotifies(t *testing.T) {
+	c := Config{
+		AudioStreamingHeader: false,
+		DisableSilentPacket:  true,
+	}
+	body := newBlockingReadCloserForTest()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// opusCh はこのテストでは読まない
+	_, bodyEvent := newOpusChannel(ctx, c, body, newPacketReaderOptions(c))
+
+	// ボディの Read をエラーにする
+	if err := body.Close(); err != nil {
+		t.Fatalf("ボディの Close に失敗しました: %v", err)
+	}
+
+	select {
+	case err := <-bodyEvent.events():
+		if assert.Error(t, err) {
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ボディの読み取りのエラーが通知されなかった")
+	}
+}
+
+// TestOpus2OggContextCancelEndsGoroutine は、opus2ogg の ctx の終了で
+// opus2ogg の goroutine が終了することを確認する
+// このテストは opus2ogg の戻り値の oggReader を持っているため、読み続ける goroutine を置ける
+func TestOpus2OggContextCancelEndsGoroutine(t *testing.T) {
+	c := Config{
+		EnableOggFileOutput: false,
+	}
+	header := soraHeader{
+		SoraChannelID:    "ctx-cancel-test",
+		SoraSessionID:    "C2TFB1QBDS4WD5SX317SWMJ6FM",
+		SoraConnectionID: "1X0Z8JXZAD5A93X68M2S9NTC4G",
+	}
+
+	opusCh := make(chan opus)
+	ctx, cancel := context.WithCancel(t.Context())
+	// テストの途中で cancel するが、途中で return する経路のため defer でも呼ぶ
+	defer cancel()
+
+	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+	if !assert.NoError(t, err) {
+		return
+	}
+	defer reader.Close()
+
+	// oggWriter への書き込みを止めないよう、oggReader を読み続ける
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		_, _ = io.Copy(io.Discard, reader)
+	}()
+
+	// 音声を 1 つ送って、opus2ogg を書き込みまで進める
+	go func() {
+		select {
+		case <-ctx.Done():
+		case opusCh <- opus{Payload: []byte{0}}:
+		}
+	}()
+
+	// ctx を終了させると、opus2ogg が oggWriter を閉じ、oggReader の読み取りが終わる
+	cancel()
+	select {
+	case <-readDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ctx の終了後、opus2ogg の goroutine が終了しなかった")
+	}
 }
