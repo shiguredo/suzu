@@ -34,23 +34,40 @@
 
 ## 設計方針
 
-`Handle` の戻りを待たずにクライアントの切断を検出し、その時点で `ctx` を cancel して `Handle` を打ち切る。
+`Handle` の戻りを待たずにクライアントの切断を検出し、検出した原因を確定させたうえで `ctx` を cancel して `Handle` を打ち切る。
 
 完了条件の「切断」は、リクエストの `r.Body` の `Read` がエラーを返すことと定義する。`r.Body` の `Read` は `readPacket` の goroutine だけが呼び、読み取りのデータも 1 箇所で受け取るため、データを取りこぼさない。
 
+### 検出の対象
+
+- 切断の検出は、外部サービスへ音声を送る `aws` と `gcp` のサービスだけを対象とする。
+- `dump` は受信した音声をダンプして同じ内容を結果として返すサービスであり、クライアントが音声の送信を終えてボディが終わるのが正常な終わり方である。切断として打ち切ると、結果を返せなくなるため対象外とする。
+- `test` も、音声を結果として返すだけで、ボディの終わりが正常な終わり方であるため対象外とする。
+- 対象外のサービスでは、読み取りのエラーはこれまでどおり `opus{Err: ...}` として `Handle` に伝わり、`Handle` の戻り値として扱われる。
+
 ### 切断の通知
 
-- `newOpusChannel` は、`opusCh` に加えて、`opus{Err: ...}` の `Err` だけを伝える通知用の channel を返す。`Payload` は伝えない。
+- `newOpusChannel` は、`opusCh` に加えて、リクエストのボディの `Read` のエラーを通知する `*bodyReadEvent` を返す。`Payload` は伝えない。
 - 通知するのは、`readPacket` が `r.Body` の `Read` で受け取ったエラーだけとする。
   - `optionReadPacketWithHeader` が返す `PAYLOAD-TOO-LARGE` など、`r.Body` の読み取り以外で生じた `Err` は通知しない。これらは切断ではないため、通知すると `Handle` を切断以外の理由で打ち切ってしまう。
-  - 通知用の channel は、`readPacket` が `r.Body` の `Read` のエラーを受け取ったときにだけ送る。そのため、通知用の channel はオプション関数の連鎖の外側で `readPacket` から返し、`packetReaderOption` のシグネチャは変えない。
-- `readPacket` が受け取った `opus` を、`opus2ogg` 用の `opusCh` と通知用の channel の両方に、読み取った順に渡す。`opusCh` を読む goroutine は `readPacket` の 1 つだけに保ち、`opus` を取り合わない。
-  - 通知用の channel への送信は、`opusCh` (`optionSilentPacket` などが挟まる場合はその下流) の受信を待たない位置で行う。`opusCh` に読み手がいない時点で先に `opusCh` へ送ると、通知が届かずに `readPacket` が止まる。そのため、通知の送信を `opusCh` への送信より先に行う。
-  - 通知用の channel への送信も、`readPacket` の既存の送信と同じく `select` で行い、`ctx.Done()` のときは送信せずに抜ける。読み手がいない状態でも `readPacket` の goroutine が送信で止まらないようにする。
-  - 通知用の channel を閉じるのは送信側 (`readPacket`) とする。`readPacket` の goroutine が終わるときに `defer` で閉じ、読み手は `for range` で終了する。
-  - テスト用の `io.ReadCloser` の `Close` による `Read` のエラーが通知用の channel に届くのは、`Read` がエラーを返してから `ctx` が終わるまでの間である。そのため、通知用の channel の読み手は、`Err` を受け取った時点ですぐに `cancel()` を呼ぶ。`Close` と `ctx` の終了の競合は前提にしない。
-- `createSpeechHandler` は、通知用の channel の読み手を 1 つの goroutine として起動し、`Err` を受け取ったら `cancel()` を呼ぶ。読み手は `r.Body` の `Close` を呼ばず、閉じるのは `readPacket` が起動した `closeOnDone` に任せる。`Close` を二重にしない。
-- 通知用の channel の読み手は、ハンドラーが return するより前に終了させる。`readPacket` が終わると channel が閉じるため、読み手は `for range` を抜けて終了する。
+  - 通知先はオプション関数の連鎖の外側で `readPacket` から返し、`packetReaderOption` のシグネチャは変えない。
+- 通知は channel ではなく、1 回だけ書き込める `*bodyReadEvent` とする。
+  - `opusCh` の読み手は、オプション関数の連鎖や `Handle` の都合で止まることがある。送信型の channel では、読み手がいないまま送信側が止まるか、`ctx` の終了を待って送信を諦めることになり、どちらも切断を検出できない状態を生む。
+  - `*bodyReadEvent` は 1 回だけ書き込めるため、読み手がいなくても `readPacket` の goroutine は止まらない。通知は読み手が受け取るまで保持される。
+  - 通知を記録した後も、これまでどおり `opus{Err: ...}` を `opusCh` に送る。`Handle` が読む `oggReader` までにエラーが伝わる既存の挙動は変えない。
+- `readPacket` の goroutine は、`ctx` の終了で終了する。通知は値として保持するため、読み手がいないまま終了しても `readPacket` は止まらない。
+
+### 検出結果の確定と `Handle` の打ち切り
+
+- `createSpeechHandler` は、通知の読み手を 1 つの goroutine として起動する。
+- 読み手は、通知を受け取ったら次の順に処理する。
+  1. 検出した原因を切断の状態として確定させる。
+  2. 確定したことを記録する (info レベルのログ `BODY-READ-FAILED`)。
+  3. `cancel()` を呼ぶ。
+- 原因の確定を `cancel()` より先に行うことで、`Handle` が `context.Canceled` を返した時点では、必ず切断の原因が確定している状態にする。これにより、実行順による結果のぶれをなくす。
+- 読み手は `r.Body` の `Close` を呼ばず、閉じるのは `readPacket` が起動した `closeOnDone` に任せる。`Close` を二重にしない。
+- 読み手は、`ctx` の終了時にも終了する。通知が来ていないまま `ctx` が終わった場合は、切断ではないため原因を確定させない。
+- 通知と `ctx` の終了が同時に起きうる。その場合は、通知が来ていれば切断として確定させる。通知が来ていなければ `ctx` の終了として扱う。
 
 ### 切断の検出後に戻るもの
 
@@ -65,11 +82,16 @@
 
 ### `Handle` の戻り値
 
-- 切断の検出は、`Handle` の戻り値を待たずに行う。`Handle` を戻す経路 (戻り値のエラー) には、この issue では手を入れない。
-- 切断後に `Handle` が返すエラーは、`Start` のエラーの分類に依存し、`context.Canceled` を含むとは限らない。
-  - `opus2ogg` の `ctx.Done()` の分岐で閉じた場合は、`Start` の `receiveFirstAudioData` が `context.Canceled` をそのまま返す。
-  - `StartStreamTranscription` の失敗の場合は、`amazon_transcribe_v2.go` が `SuzuError` または `SuzuConfError` に包み、どちらも `Unwrap` を持たないため、`errors.Is(err, context.Canceled)` が成り立たない。
-- この分類の修正は `issues/0019-bug-fix-aws-errors-classified-as-conf-error.md` の範囲とする。この issue では、`Handle` が `context.Canceled` を含まないエラーを返した場合のステータスコードを固定しない。
+- 切断の原因が確定している場合、`createSpeechHandler` は `Handle` が返したエラーではなく、確定した原因でエラーを分類する。
+- 理由は 2 つある。
+  - 切断で `cancel()` すると、`Handle` が返すエラーはキャンセル由来 (`context.Canceled`、またはキャンセルを含む `StartStreamTranscription` のエラー) に変わり、クライアントへの応答のステータスが実行順でぶれる。
+  - 切断が原因なのに 500 を返すと、監視の 5xx 率が上がるため、切断を失敗として数えない扱いを 1 か所で決める必要がある。
+- 分類の扱いは次のとおりとする。
+  - 切断による終了は、クライアントがすでに接続を切っているため、応答を返す先がない。`Handle` の戻り値のエラー (キャンセル、`SuzuError`) は使わず、切断として終了する。
+  - 既存の `errors.Is(err, context.Canceled)` の分岐と同じく `http.StatusOK` で終了し、エラーを返さない (アクセスログに 5xx を残さない)。
+  - 確定した原因は `BODY-READ-FAILED` のログで残す。アクセスログの error にも切断の原因を残す。
+- リトライや `SuzuError` のステータスの扱いは、切断の原因が確定している場合には適用しない。切断後は外部サービスへ再び接続しても送るクライアントがいないためである。
+- `context.Canceled` を含まないエラーの分類 (`SuzuError` / `SuzuConfError` の `Unwrap`) は `issues/0019-bug-fix-aws-errors-classified-as-conf-error.md` の範囲とする。この issue では、切断が確定していない場合の分類を変えない。
 
 ### 変更対象
 
@@ -77,20 +99,35 @@
 - `newOpusChannel` の戻り値の変更に伴う呼び出し側。
   - `newOpusChannel` は `opusCh chan opus` の型を変えず、戻り値を増やすだけとする。そのため `serviceHandlerInterface` の `Handle` のシグネチャと 4 つの実装は変えない。`opus2ogg` も、受け取る `opusCh` と `opus` は現状と同じため変えない。
   - `handler_test.go` で `newOpusChannel` を呼ぶ箇所 (`TestOpusPacketReader` と `TestOggFileWriting` など) は、新しい戻り値に合わせて更新する。
-  - `options.go` の `packetReaderOption` のシグネチャは変えない。通知用の channel はオプション関数に渡さず、`readPacket` が直接送る。
-- `createSpeechHandler` のリトライ待ち (`case _, ok := <-opusCh:`) は `opusCh` を読んでいる。この経路は、リトライ待ちの間にクライアントの音声が来たかを判定するためのものであり、`opus2ogg` と同じ `opusCh` を読む。この issue では変更しない。通知用の channel を追加しても、この経路の意味は変わらない。
+  - `options.go` の `packetReaderOption` のシグネチャは変えない。通知先はオプション関数に渡さず、`readPacket` が直接記録する。
+- `createSpeechHandler` のリトライ待ち (`case _, ok := <-opusCh:`) は `opusCh` を読んでいる。この経路は、リトライ待ちの間にクライアントの音声が来たかを判定するためのものであり、`opus2ogg` と同じ `opusCh` を読む。この issue では変更しない。通知を追加しても、この経路の意味は変わらない。
 - `amazon_transcribe_v2.go` は変更しない。`StartStreamTranscription` の待ち合わせの循環は SDK と `net/http` の構造に由来し、`handler.go` の通知と `cancel()` では解けないためである。詳細は「AWS の接続の応答待ちについて」に書く。
-- `issues/0022-bug-fix-request-body-read-after-handler-return.md` も `newOpusChannel` と `readPacket` の戻り値を変える。0022 は「読み取り goroutine の終了を待つ channel」を返す。この issue は「通知用の channel」を返す。
-  - この issue を先に実装する。この issue では通知用の channel を `newOpusChannel` の戻り値に追加し、0022 はその戻り値に終了待ちの channel を追加する形にする。先に実装する方が、もう一方の戻り値の形と互換になるようにする。
+- `issues/0022-bug-fix-request-body-read-after-handler-return.md` は同じ関数の戻り値を変える。この issue を先に実装し、0022 はその戻り値に終了待ちを追加する形にする。
 - `issues/0012-bug-fix-ogg-file-truncated-on-reconnect.md` は、この issue の変更後の `createSpeechHandler` に対して実装する。0012 は、この issue を先に完了させる前提にしている。
-- `issues/0019-bug-fix-aws-errors-classified-as-conf-error.md` の `SuzuConfError` の `Unwrap` の追加は、この issue では扱わない。
+- `issues/0019-bug-fix-aws-errors-classified-as-conf-error.md` の `SuzuError` / `SuzuConfError` の `Unwrap` の追加は、この issue では扱わない。
 
 ## 完了条件
 
-- `Handle` が戻らない状態でクライアントが切断されると、`createSpeechHandler` がリクエストのボディの読み取りのエラーを検出し、`ctx` を cancel する。
-  - 検出は `readPacket` の通知用の channel → `createSpeechHandler` の `cancel()` の経路で行う。この経路は AWS の有無に依らない。
-  - `Handle` が戻らない状態は、SDK を介さない `test` サービス (`TestHandler`) で作る。`TestHandler.Handle` は `opusCh` の音声の到着を待つため、音声を止めた状態で戻らない。
-  - 切断の検出後、ハンドラーが return することをタイムアウト付きで確認する。`test` サービスは `ctx` の終了で `Handle` が戻るため、SDK の内部の待ち合わせの影響を受けない。
+- 切断を検出すると、切断の原因が確定し、`ctx` が cancel され、`Handle` を打ち切る。
+  - 切断は、リクエストのボディの読み取りのエラーとして検出する。
+  - 検出の対象は `aws` と `gcp` だけとする。`dump` と `test` は対象外とする。
+  - 原因の確定を `cancel()` より先に行うことで、`Handle` がキャンセル由来のエラーを返しても、ハンドラーの応答とアクセスログが実行順に依存しないことを確認する。
+  - `Handle` が `cancel()` で戻るサービスでは、ハンドラーが return することも確認する。AWS の接続の応答待ちでは `Handle` が戻らないため、戻ることは完了条件にしない。
+- 次のテストがある。
+  - `newOpusChannel` に、1 つ以上読み取った後で `Close` されるまで `Read` がブロックし、`Close` されたら `errors.Is(err, io.ErrClosedPipe)` が成り立つエラーを返す `io.ReadCloser` を `r.Body` として渡す。
+    - この `io.ReadCloser` は、サービスハンドラーを置き換えるものではなく、`r.Body` のブロックを再現するための最小の部品である。`AGENTS.md` の「モックやスタブは絶対に利用しないこと」と、`issues/0036-test-remove-connect-error-stub.md` が削除するサービスハンドラーのスタブには当たらない。
+    - 返した `opusCh` を読まない状態にしても、通知が記録され、`readPacket` の goroutine が送信で止まらないことを確認する。
+  - `createSpeechHandler` が返すハンドラーを `http.NewServeMux` に `POST /speech` として登録し、`newMainHandler(mux, true)` を通して実行する。
+    - 検出の対象になるサービス (`aws` / `gcp`) を使う。応答を返さないローカルの宛先に `AWS_ENDPOINT_URL_TRANSCRIBE_STREAMING` を向け、`Handle` が接続の応答待ちで戻らない状態を作る。
+    - リクエストには、音声を返した後で `Read` がブロックする `io.Reader` を `Body` に設定する。`io.ReadCloser` の `Close` を実装すると、`net/http` がボディを閉じたときに `Read` がエラーにならないため、切断はテストから専用のメソッドで起こす。
+    - ハンドラーを別の goroutine で実行し、応答待ちに入ったことをログ (`Starting Amazon Transcribe stream`) で確認してから `Body` の `Read` をエラーにする。
+    - 検出から一定時間内に `BODY-READ-FAILED` が記録されることを確認する。
+    - アクセスログは、`main_test.go` の `captureLog` と `logEntries` と `findLogs` で確認する。`zlog` の出力先を直接差し替えない (`main_test.go` の `TestMain` のコメントにあるとおり、データ競合になる)。
+    - AWS の接続の応答待ちでは、`cancel()` しても `Handle` が戻らない (「AWS の接続の応答待ちについて」)。このテストは `Handle` が戻ることを待たない。
+  - 検出の対象外のサービス (`dump` / `test`) では、リクエストのボディの終わりが正常な終わり方として扱われ、切断として打ち切られないことを確認する。`POST /dump` が結果を返すことを、既存の `TestServer` で確認できている状態を保つ。
+  - `opus2ogg` を直接呼び、`ctx` の終了で goroutine が終了することを確認する。このテストは `opus2ogg` の戻り値の `oggReader` を持っているため、それを読み続ける goroutine を置ける (既存の `TestOggFileWriting` の `success` と同じ形)。ハンドラーのテストとは別のテストである。`opusCh` に 1 つ `opus` を送ってから `ctx` を cancel し、`oggReader` の読み取りが終わることを確認する。
+- `receiveFirstAudioData` で止まっている段階は、この issue の対象外とする。この段階で `Handle` が戻るのは、`opus2ogg` が `opus{Err: ...}` を受けて `oggWriter` を閉じる経路と、`ctx` の cancel による経路の両方があるため、通知の経路が効いたかを区別できない。
+- `make test` が通る。
 
 ## AWS の接続の応答待ちについて
 
