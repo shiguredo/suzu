@@ -79,6 +79,7 @@
   - `handler_test.go` で `newOpusChannel` を呼ぶ箇所 (`TestOpusPacketReader` と `TestOggFileWriting` など) は、新しい戻り値に合わせて更新する。
   - `options.go` の `packetReaderOption` のシグネチャは変えない。通知用の channel はオプション関数に渡さず、`readPacket` が直接送る。
 - `createSpeechHandler` のリトライ待ち (`case _, ok := <-opusCh:`) は `opusCh` を読んでいる。この経路は、リトライ待ちの間にクライアントの音声が来たかを判定するためのものであり、`opus2ogg` と同じ `opusCh` を読む。この issue では変更しない。通知用の channel を追加しても、この経路の意味は変わらない。
+- `amazon_transcribe_v2.go` は変更しない。`StartStreamTranscription` の待ち合わせの循環は SDK と `net/http` の構造に由来し、`handler.go` の通知と `cancel()` では解けないためである。詳細は「AWS の接続の応答待ちについて」に書く。
 - `issues/0022-bug-fix-request-body-read-after-handler-return.md` も `newOpusChannel` と `readPacket` の戻り値を変える。0022 は「読み取り goroutine の終了を待つ channel」を返す。この issue は「通知用の channel」を返す。
   - この issue を先に実装する。この issue では通知用の channel を `newOpusChannel` の戻り値に追加し、0022 はその戻り値に終了待ちの channel を追加する形にする。先に実装する方が、もう一方の戻り値の形と互換になるようにする。
 - `issues/0012-bug-fix-ogg-file-truncated-on-reconnect.md` は、この issue の変更後の `createSpeechHandler` に対して実装する。0012 は、この issue を先に完了させる前提にしている。
@@ -86,20 +87,33 @@
 
 ## 完了条件
 
-- `Handle` が `client.StartStreamTranscription` の応答待ちで止まっている状態で、クライアントが切断されると、`createSpeechHandler` が返すハンドラーが return する。
-  - 「応答待ちで止まっている」状態は、応答を返さないローカルの TCP の宛先に `AWS_ENDPOINT_URL_TRANSCRIBE_STREAMING` を向けて作る。
-  - `Start` は `receiveFirstAudioData` で最初の音声を待つため、先に音声を 1 パケット流して `StartStreamTranscription` まで進める。1 パケットを `StartStreamTranscription` まで進める読み手は、本番の `receiveFirstAudioData` である。
-  - `oggReader` は `Handle` の中の `io.PipeReader` であり、`createSpeechHandler` のテストからは触れない。このテストでは `oggReader` を読まず、ハンドラーが `StartStreamTranscription` の応答待ちで止まっていることを確認する。`oggReader` を読むのは、`opus2ogg` の戻り値を持っている別のテスト (`opus2ogg` を直接呼ぶテスト) だけである。
-  - 応答を受け取っていないため `stream.Send` には到達しない。確認するのは `StartStreamTranscription` で止まっていることである。
-  - この状態で `r.Body` の `Read` をエラーにしてから、ハンドラーが return することをタイムアウト付きで確認する。
+- `Handle` が戻らない状態でクライアントが切断されると、`createSpeechHandler` がリクエストのボディの読み取りのエラーを検出し、`ctx` を cancel する。
+  - 検出は `readPacket` の通知用の channel → `createSpeechHandler` の `cancel()` の経路で行う。この経路は AWS の有無に依らない。
+  - `Handle` が戻らない状態は、SDK を介さない `test` サービス (`TestHandler`) で作る。`TestHandler.Handle` は `opusCh` の音声の到着を待つため、音声を止めた状態で戻らない。
+  - 切断の検出後、ハンドラーが return することをタイムアウト付きで確認する。`test` サービスは `ctx` の終了で `Handle` が戻るため、SDK の内部の待ち合わせの影響を受けない。
+
+## AWS の接続の応答待ちについて
+
+`client.StartStreamTranscription` が応答を待っている間に `ctx` を cancel しても、この呼び出しは戻らない。以下は aws-sdk-go-v2 v1.48.0 / smithy-go v1.28.9 と Go 1.27 の `net/http` で確認した挙動である。
+
+- `StartStreamTranscription` はリクエストボディを `io.Pipe` にしてから HTTP を送る。イベントの `SerializeEventMessage` は応答の後に始まるため、応答前はパイプへ書く側がいない。
+- `net/http` の `persistConn.writeLoop` は、リクエストボディのコピーの中で `PipeReader.Read` に止まる。この `Read` は接続を閉じても解けない。
+- `persistConn.roundTrip` は `ctx` の終了で `cancelRequest` を呼び、接続と `closech` を閉じる。次の周回で閉じた `closech` を取り、`mapRoundTripError` に入る。
+- `mapRoundTripError` は無条件に `<-pc.writeLoopDone` を待つ。`writeLoop` は `Read` から戻らないため、ここで止まる。
+- smithy-go の `InitializeStreamWriter.HandleFinalize` は、`next.HandleFinalize` が戻って `err != nil` のときだけパイプの両端を閉じる。その `next` が `roundTrip` であるため、`roundTrip` の戻りを待つ側とパイプが閉じるのを待つ側で循環する。
+
+したがって、この状態でハンドラーを return させるには、Go 標準の `http.Transport` では止められない `writeLoop` を解く手段が要る。この issue の範囲外とし、次のどちらかを別途判断する。
+
+- 応答ヘッダーの読み込みのタイムアウト (`aws_http_response_header_timeout_ms`) の既定値を見直し、接続の応答待ちに上限を設ける。
+- `StartStreamTranscription` に渡す HTTP クライアントを自前のものにして、`ctx` の終了時にリクエストボディのパイプを閉じる。
 - 次の 3 つのテストがある。
   - `newOpusChannel` に、1 つ以上読み取った後で `Close` されるまで `Read` がブロックし、`Close` されたら `errors.Is(err, io.ErrClosedPipe)` が成り立つエラーを返す `io.ReadCloser` を `r.Body` として渡す。
     - この `io.ReadCloser` は、サービスハンドラーを置き換えるものではなく、`r.Body` のブロックを再現するための最小の部品である。`AGENTS.md` の「モックやスタブは絶対に利用しないこと」と、`issues/0036-test-remove-connect-error-stub.md` が削除するサービスハンドラーのスタブには当たらない。
     - 返した `opusCh` を読まない状態にしても、通知用の channel に `Err` が届き、`readPacket` の goroutine が送信で止まらないことを確認する。
   - `createSpeechHandler` が返すハンドラーを `http.NewServeMux` に `POST /speech` として登録し、`newMainHandler(mux, true)` を通して実行する。
-    - 応答を返さないローカルの TCP の宛先を用意し、`AWS_ENDPOINT_URL_TRANSCRIBE_STREAMING` をその宛先に設定する。この宛先は接続を受け付けて HTTP/2 の前文だけを受け取り、応答を返さない。テストの後始末で元に戻す。
-    - リクエストには、音声を 1 パケット返した後で `Read` がブロックする `io.ReadCloser` を `Body` に設定する。
-    - ハンドラーを別の goroutine で実行する。ハンドラーが `StartStreamTranscription` の応答待ちで止まっていることを確認してから、`Body` の `Read` をエラーにする (この `io.ReadCloser` の `Close` で行う)。
+    - `test` サービスで作ったサーバー (`NewServer(&config, "test")`) を使う。
+    - リクエストには、音声を 1 つ返した後で `Read` がブロックする `io.Reader` を `Body` に設定する。`io.ReadCloser` の `Close` を実装すると、`net/http` がボディを閉じたときに `Read` がエラーにならないため、切断はテストから専用のメソッドで起こす。
+    - ハンドラーを別の goroutine で実行する。`TestHandler.Handle` が音声の到着を待って戻らないことを確認してから、`Body` の `Read` をエラーにする。
     - ハンドラーが return することを、タイムアウト付きで確認する。
     - アクセスログは、`main_test.go` の `captureLog` と `logEntries` と `findLogs` で `POST` の行を確認する。`zlog` の出力先を直接差し替えない (`main_test.go` の `TestMain` のコメントにあるとおり、データ競合になる)。
   - `opus2ogg` を直接呼び、`ctx` の終了で goroutine が終了することを確認する。このテストは `opus2ogg` の戻り値の `oggReader` を持っているため、それを読み続ける goroutine を置ける (既存の `TestOggFileWriting` の `success` と同じ形)。ハンドラーのテストとは別のテストである。`opusCh` に 1 つ `opus` を送ってから `ctx` を cancel し、`oggReader` の読み取りが終わることを確認する。
