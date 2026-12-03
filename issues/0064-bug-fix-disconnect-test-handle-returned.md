@@ -3,10 +3,11 @@
 - Created: 2026-12-03
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-disconnect-test-handle-returned
+- Polished: 2026-12-03
 
 ## 目的
 
-`handler_disconnect_test.go` の `TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` が、「AWS の接続の応答待ちでは `Handle` が戻らない」という前提に依存しており、実行環境によっては失敗する状態を解消する。
+`handler_disconnect_test.go` の `TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` が、「AWS の接続の応答待ちでは `Handle` が戻らない」という前提に依存しており、実行のたびに結果が変わりうる状態を解消する。
 
 CI (`ci` ワークフローの `make test`) で次の失敗が出た。
 
@@ -14,6 +15,10 @@ CI (`ci` ワークフローの `make test`) で次の失敗が出た。
 handler_disconnect_test.go:134: 接続の応答待ちで止まっている Handle が戻った (想定外)
 --- FAIL: TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting (0.01s)
 ```
+
+- 実行: [actions/runs/47010002518](https://github.com/shiguredo/suzu/actions/runs/47010002518) の attempt 1 (2026-12-03 01:15 UTC、ブランチ `feature/fix-aws-result-nil-pointer-dereference`、`conclusion: failure`)。
+- 同じ run は attempt 2 で成功しており、同じコミットで結果が変わる。ローカルでも、`-count` を付けて繰り返すと同一マシン内で成功と失敗が入れ替わる。
+- したがって、原因は実行環境の違いではなく、実行のたびに結果が変わるレースコンディションである。
 
 ## 現状
 
@@ -30,25 +35,38 @@ handler_disconnect_test.go:134: 接続の応答待ちで止まっている Handl
   }
   ```
 
-- この前提は、実行環境によっては成り立たない。
-  - ローカルで実行したときは `Handle` が戻らなかったが、CI では戻った。
-  - 止まっている段階が環境で変わると考えられるが、どの条件で戻るかは特定していない。
-- `Handle` が `cancel()` で戻ることは、0060 の範囲外である ([0063-bug-fix-transcribe-body-pipe-blocks-handle.md](../0063-bug-fix-transcribe-body-pipe-blocks-handle.md) で扱う)。
+- この前提は成り立たない。`Handle` が戻る場合と戻らない場合があり、同じコミットでも実行のたびに結果が変わる。
+  - `Handle` が戻るのは、`AmazonTranscribeV2.Start` の `client.StartStreamTranscription` が `ctx` の終了後に戻る場合である。
+  - 戻らないのは、`StartStreamTranscription` がリクエストボディのパイプの待ち合わせで止まる場合である (`issues/0063-bug-fix-transcribe-body-pipe-blocks-handle.md` を参照)。
+  - どちらになるかは、接続の確立の進み方と `cancel()` のタイミングに依存すると考えられるが、条件は特定していない。
+- `StartStreamTranscription` が `cancel()` で戻らない問題自体はこの issue で扱わない (0063 で扱う)。
 - このテストの主目的は、切断を検出して `BODY-READ-FAILED` が記録されることの確認であり、`Handle` が戻ることの確認は目的に含まれない。
 
 ## 設計方針
 
-- テストから「`Handle` が戻らない」という確認を削除する。`Handle` が戻っても戻らなくても通るようにする。
-- 主目的の確認 (`BODY-READ-FAILED` が 1 件記録されること) は維持する。
-- ハンドラーの goroutine が戻らないままテストが終わると、後続のテストのログに影響するため、後始末で戻りを一定時間だけ待ち、戻らなくてもテストを失敗させない。
-  - 待ちは結果を使わず、`Handle` が戻ることの有無でテストを失敗させない。
+- テストから「`Handle` が戻らない」という確認 (テスト末尾の `select` で `handlerDone` を監視する箇所) を削除する。
+  - 削除するのは「戻ったら失敗する」という分岐だけとする。`handlerDone` は `ServeHTTP` を起動する goroutine の終了を受け取るために残すか、不要なら変数ごと削除する。未使用の変数を残さない。
+- 主目的の確認 (`BODY-READ-FAILED` が 1 件記録されること) は維持する。この確認がこのテストの検証内容であり、退行の検出に必要な部分である。
+  - 確認は、ボディの読み取りをエラーにした後、`BODY-READ-FAILED` が `captureLog` のバッファに現れるまで、タイムアウト付きで待ってから行う (既存の `waitForLogEntryFrom` と同じ形)。
+  - `Handle` が戻るかどうかに関わらず、このログは `cancel()` を呼ぶ側の goroutine が記録するため、待てば必ず現れる。`Handle` の戻りを待ってから確認する必要はない。
+  - タイムアウトした場合は、`logs.String()` を含めて失敗させる。記録が現れないことは検出の退行なので、失敗として扱う。
+  - 確認するのは `BODY-READ-FAILED` が 1 件あることだけとする。`Handle` が戻った後のアクセスログやステータスコードは、実行のたびに変わりうるため、このテストでは検証しない。
+- 「`Handle` が戻ること」の確認は、この issue で削除したうえで、`issues/0063-bug-fix-transcribe-body-pipe-blocks-handle.md` の完了条件に移す。
+  - 0063 の完了条件に「`createSpeechHandler` が返すハンドラーも、切断の検出後に戻ることを確認する」があるため、そこで行う。
+- ハンドラーの goroutine の後始末のために、固定時間の待ちを追加しない。
+  - `t.Cleanup` は後から登録したものが先に実行されるため、テスト末尾で追加した待ちは `captureLog` の出力先の交換を戻した後に実行される。待っても、後続のテストのログへの影響は減らない。
+  - `StartStreamTranscription` が戻らない間は、待ちはタイムアウトを消費するだけであり、何も確認しない待ちになる (`shiguredo-test` の「無駄なテストを追加しないこと」)。
+  - テストの後始末は、既存の `t.Cleanup(body.CloseBody)` でリクエストのボディを閉じるところまでとする。
 
 ## 完了条件
 
 - `TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` が、`Handle` が戻っても戻らなくても通る。
-- `BODY-READ-FAILED` が 1 件記録されることを確認する。
+- `BODY-READ-FAILED` が 1 件記録されることを、引き続き確認する。
+- 修正の前後で、次の手順により結果が変わることを確認する。
+  - 修正前: `go test -race -count=20 -run TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` を実行し、失敗が再現することを確認する。
+  - 修正後: 同じ手順で 20 回とも失敗しないことを確認する。
 - `make test` が通る。
-- CI (`ci` ワークフロー) が通る。
+- push 後の CI (`ci` ワークフロー) が通る。
 
 ## 解決方法
 
