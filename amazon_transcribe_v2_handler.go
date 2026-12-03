@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming/types"
 	zlog "github.com/rs/zerolog/log"
 )
@@ -155,7 +156,13 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 				switch e := event.(type) {
 				case *types.TranscriptResultStreamMemberTranscriptEvent:
 					if h.OnResultFunc != nil {
-						if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, e.Value.Transcript.Results); err != nil {
+						// Transcript が省略された場合は、結果がないため送信しない
+						var results []types.Result
+						if e.Value.Transcript != nil {
+							results = e.Value.Transcript.Results
+						}
+
+						if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, results); err != nil {
 							if err := encoder.Encode(NewSuzuErrorResponse(err)); err != nil {
 								zlog.Error().
 									Err(err).
@@ -168,36 +175,12 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 							return
 						}
 					} else {
-						for _, res := range e.Value.Transcript.Results {
-							if at.Config.FinalResultOnly {
-								// IsPartial: true の場合は結果を返さない
-								if res.IsPartial {
-									continue
-								}
-							}
-
-							result := NewAwsResultV2()
-							if at.Config.AwsResultIsPartial {
-								result.WithIsPartial(res.IsPartial)
-							}
-							if at.Config.AwsResultChannelID {
-								result.WithChannelID(*res.ChannelId)
-							}
-							if at.Config.AwsResultID {
-								result.WithResultID(*res.ResultId)
-							}
-
-							for _, alt := range res.Alternatives {
-								message, ok := buildMessageV2(at.Config, alt, res.IsPartial)
-								if !ok {
-									continue
-								}
-
-								result.SetMessage(message)
-								if err := encoder.Encode(result); err != nil {
-									w.CloseWithError(err)
-									return
-								}
+						// 結果の組み立てと送信は、フィールドを省略した応答でも panic しないことを
+						// 単体で確認できるよう、関数に切り出す
+						for _, result := range buildResultsV2(at.Config, e.Value.Transcript) {
+							if err := encoder.Encode(result); err != nil {
+								w.CloseWithError(err)
+								return
 							}
 						}
 					}
@@ -274,6 +257,55 @@ func contentFilterByConfidenceScoreV2(config Config, item types.Item, isPartial 
 	return *item.Confidence >= minimumConfidenceScore
 }
 
+// buildResultsV2 は、受信した Transcript からクライアントへ送信する結果を組み立てる
+//
+// AWS の応答の Transcript、Result.ChannelId、Result.ResultId、Alternative.Transcript、
+// Item.Content は省略される場合があり、その場合は nil になる。
+// そのため、これらのフィールドは nil を確認して扱い、省略されても panic しないようにする。
+// 省略された結果は、空文字列として扱い、結果そのものが組み立てられない場合は送信しない。
+func buildResultsV2(config Config, transcript *types.Transcript) []AwsResultV2 {
+	// Transcript が省略された場合は、結果がないため送信しない
+	if transcript == nil {
+		return nil
+	}
+
+	results := []AwsResultV2{}
+
+	for _, res := range transcript.Results {
+		if config.FinalResultOnly {
+			// IsPartial: true の場合は結果を返さない
+			if res.IsPartial {
+				continue
+			}
+		}
+
+		result := NewAwsResultV2()
+		if config.AwsResultIsPartial {
+			result.WithIsPartial(res.IsPartial)
+		}
+		if config.AwsResultChannelID {
+			// ChannelId は省略される場合があり、その場合は nil になる
+			result.WithChannelID(aws.ToString(res.ChannelId))
+		}
+		if config.AwsResultID {
+			// ResultId は省略される場合があり、その場合は nil になる
+			result.WithResultID(aws.ToString(res.ResultId))
+		}
+
+		for _, alt := range res.Alternatives {
+			message, ok := buildMessageV2(config, alt, res.IsPartial)
+			if !ok {
+				continue
+			}
+
+			result.SetMessage(message)
+			results = append(results, result)
+		}
+	}
+
+	return results
+}
+
 func buildMessageV2(config Config, alt types.Alternative, isPartial bool) (string, bool) {
 	var message string
 
@@ -282,7 +314,9 @@ func buildMessageV2(config Config, alt types.Alternative, isPartial bool) (strin
 
 	// 両方無効の場合には全てのメッセージを返す
 	if (minimumTranscribedTime <= 0) && (minimumConfidenceScore <= 0) {
-		return *alt.Transcript, true
+		// Transcript は省略される場合があり、その場合は nil になる
+		// 応答のフィールドを省略した場合でも panic しないよう、空文字列として扱う
+		return aws.ToString(alt.Transcript), true
 	}
 
 	items := alt.Items
@@ -302,7 +336,9 @@ func buildMessageV2(config Config, alt types.Alternative, isPartial bool) (strin
 			includePronunciation = true
 		}
 
-		message += *item.Content
+		// Content は省略される場合があり、その場合は nil になる
+		// 応答のフィールドを省略した場合でも panic しないよう、空文字列として扱う
+		message += aws.ToString(item.Content)
 	}
 
 	// 各評価の結果、句読点のみかメッセージが空の場合は次へ
