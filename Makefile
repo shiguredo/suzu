@@ -11,7 +11,7 @@ patch:
 	patch -o util.go ./_third_party/pion/util.go ./patch/util.go.patch
 
 
-test:
+test: patch
 	@go test -v --race
 
 release: patch
