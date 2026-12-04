@@ -38,8 +38,9 @@ func main() {
 
 	logger, err := suzu.NewLogger(config, config.LogName, "suzu")
 	if err != nil {
-		// ロガー初期化に失敗したら Fatal で終了
-		log.Fatal("cannot parse config file, err=", err)
+		// ロガーの生成に失敗したら Fatal で終了
+		// 設定ファイルの解析は成功しているため、パースの失敗とは別の文言にする
+		log.Fatal("cannot initialize logger, err=", err)
 	}
 	// グローバルロガーを設定
 	zlog.Logger = *logger
