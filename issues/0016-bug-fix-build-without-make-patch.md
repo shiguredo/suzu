@@ -1,7 +1,7 @@
 # 追跡している oggwriter.go がパッチの適用結果より古く make patch なしではビルドできない
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-04
 - Branch: feature/fix-build-without-make-patch
 - Polished: 2026-11-24
 
@@ -32,3 +32,21 @@
 - `make patch` を実行しても、`git status` に追跡ファイルの差分が出ない。
 - air を起動するだけで、チェックアウトした直後の状態からビルドが成功する。
 - air で Go ファイルを変更したときに再ビルドされ、生成物の書き換えで再ビルドが連鎖しない。
+
+## 解決方法
+
+- `oggwriter.go` を生成物として扱い、`util.go` と同じにした。
+  - `git rm --cached oggwriter.go` で追跡対象から外し、`.gitignore` の「自動生成」に追加した。
+  - `patch/oggwriter.go.patch` を更新したときに、追跡している内容が古いままでビルドできない問題がなくなる。
+- `Makefile` の `test` を `patch` に依存させた (`test: patch`)。
+  - `all` と `release` は元から `patch` に依存しており、`test` だけが漏れていた。
+- `.air.toml` を修正した。
+  - `cmd` を `make patch && go build -race -o bin/suzu-dev cmd/suzu/main.go` にした。`cmd` を `make` だけにすると `Makefile` の `all` が `bin/suzu` を生成し、`bin = "bin/suzu-dev"` と一致しないため、ビルドのコマンドは残している。
+  - `exclude_file` に `oggwriter.go` と `util.go` を追加した。`make patch` は `patch -o` で生成物を毎回書き換えるため、監視対象から外さないと air の再ビルドが連鎖する。
+  - `include_ext` に `patch` を追加した。`patch/` のパッチを変更したときに再生成と再ビルドが走るようにするため。
+- 次の結果を確認した。
+  - `oggwriter.go` と `util.go` を削除した状態から、`make` と `make test` が成功した。
+  - `make patch` の実行後に、`git status` に追跡ファイルの差分が出なかった。
+  - `air` (v1.67.4) を起動すると、生成物がない状態から `building... running...` でビルドが成功した。修正前は `failed to build, error: exit status 1` だった。
+  - `air` の起動中に Go ファイルを変更すると再ビルドされ、生成物の書き換えでは再ビルドが連鎖しなかった。
+- CI は元から `make patch` を実行してから `make test` を実行しているため、手順の変更はない。
