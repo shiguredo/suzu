@@ -60,11 +60,11 @@ func NewLogger(config *Config, logFilename string, logDomain string) (*zerolog.L
 		return &logger, nil
 	}
 
-	if f, err := os.Stat(config.LogDir); os.IsNotExist(err) || !f.IsDir() {
+	if err := validateLogDir(config.LogDir); err != nil {
 		return nil, err
 	}
 
-	logPath := fmt.Sprintf("%s/%s", config.LogDir, logFilename)
+	logPath := filepath.Join(config.LogDir, logFilename)
 
 	writer := &lumberjack.Logger{
 		Filename:   logPath,
@@ -76,6 +76,25 @@ func NewLogger(config *Config, logFilename string, logDomain string) (*zerolog.L
 	logger := zerolog.New(writer).With().Timestamp().Str("domain", logDomain).Logger()
 
 	return &logger, nil
+}
+
+// validateLogDir は、ログの出力先のディレクトリが使えるかを確認する
+//
+// os.Stat が返したエラーは、存在しない場合も権限がない場合もそのまま返す。
+// ファイルの場合は、ディレクトリではないことを示すエラーを返す。
+// ディレクトリが存在する場合、書き込めるかどうかはここでは検査しない。
+func validateLogDir(logDir string) error {
+	fi, err := os.Stat(logDir)
+	if err != nil {
+		// os.Stat が失敗した場合、fi は nil になるため fi を参照しない
+		return fmt.Errorf("log_dir を確認できない (log_dir=%q): %w", logDir, err)
+	}
+
+	if !fi.IsDir() {
+		return fmt.Errorf("log_dir がディレクトリではない (log_dir=%q)", logDir)
+	}
+
+	return nil
 }
 
 // 現時点での prettyFormat
