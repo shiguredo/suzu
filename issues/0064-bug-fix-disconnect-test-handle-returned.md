@@ -1,7 +1,7 @@
 # 切断の検出のテストが Handle の戻らない前提に依存しており、CI で失敗する
 
 - Created: 2026-12-03
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-04
 - Branch: feature/fix-disconnect-test-handle-returned
 - Polished: 2026-12-03
 
@@ -72,4 +72,19 @@ handler_disconnect_test.go:134: 接続の応答待ちで止まっている Handl
 
 ## 解決方法
 
-未対応。
+- `handler_disconnect_test.go` の `TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` から、「`Handle` が戻らない」ことを確認する `select` を削除した。
+  - 削除したのは、`handlerDone` を監視して `t.Fatal("接続の応答待ちで止まっている Handle が戻った (想定外)")` を出す分岐である。
+  - `handlerDone` の channel と、それを閉じる `defer` も削除し、`ServeHTTP` をそのまま goroutine で起動するようにした。
+- テストの関数コメントを、接続の応答待ちでは `Handle` が戻る場合と戻らない場合があり、戻るかどうかは実行のたびに変わるため確認しない、という内容に書き換えた。
+  - `Handle` が戻ることの確認は `issues/0063-bug-fix-transcribe-body-pipe-blocks-handle.md` の完了条件で行うことを明記した。
+- 主目的の確認 (`BODY-READ-FAILED` が 1 件記録されること) は変更していない。
+  - 切断を検出した側が `logBodyReadError` で記録してから `cancel()` するため、`Handle` が戻るかどうかに依らず、待てば記録される。
+  - タイムアウトした場合は `logs.String()` を含めて失敗させるため、検出の退行は引き続き検出できる。
+- issue に再現手順を追記した。
+  - 既定の `GOMAXPROCS` では 150 回実行しても失敗せず、`GOMAXPROCS=1` では 20 回中 3 〜 6 回失敗することを確認した。
+  - `GOMAXPROCS=2` では 30 回とも失敗しなかった。
+- 修正の前後で、`GOMAXPROCS=1 go test -race -count=20 -run TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` を実行して比較した。
+  - 修正前: 20 回中 4 回失敗した。
+  - 修正後: 20 回とも失敗しなかった。
+- パッケージ全体の `go test -race` は通過した。
+- push 後の CI (`ci` ワークフロー) は通過した。修正前のコミット (`4adf9f5`) の CI では、このテストが同じ 0.01s で失敗していた。
