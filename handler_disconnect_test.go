@@ -73,11 +73,13 @@ func (b *blockingBodyForTest) CloseBody() {
 }
 
 // TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting は、外部サービスへの接続の
-// 応答待ちで Handle が戻らない間に、リクエストのボディの読み取りがエラーになると、
-// ハンドラーが切断を検出して終了することを確認する
+// 応答待ちの間に、リクエストのボディの読み取りがエラーになると、
+// ハンドラーが切断を検出して記録することを確認する
 //
-// AWS の接続の応答待ちでは cancel しても Handle が戻らないため、ハンドラーが return する
-// ことは確認しない。検出して切断として確定し、BODY-READ-FAILED が記録されることを確認する。
+// 接続の応答待ちでは、Handle が戻る場合と戻らない場合がある。戻るかどうかは実行のたびに
+// 変わるため、このテストでは確認しない。検出して切断として確定し、
+// BODY-READ-FAILED が記録されることを確認する。
+// Handle が戻ることの確認は、issues/0063-bug-fix-transcribe-body-pipe-blocks-handle.md で行う。
 func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	logs := captureLog(t)
 
@@ -103,11 +105,9 @@ func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	body := newBlockingBodyForTest(1)
 	t.Cleanup(body.CloseBody)
 
-	handlerDone := make(chan struct{})
-	go func() {
-		defer close(handlerDone)
-		handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(body))
-	}()
+	// ハンドラーは Handle が戻らないまま終わらない場合があるため、終了を待たない
+	// このテストで確認するのは、切断を検出して BODY-READ-FAILED が記録されることだけである
+	go handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(body))
 
 	// 音声を 1 つ読ませて、SDK の接続の応答待ちまで進める
 	select {
@@ -123,16 +123,11 @@ func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	body.CloseBody()
 
 	// 切断として確定し、記録されることを確認する
+	//
+	// Handle が戻るかどうかに依らず、この記録は切断を検出した側が行うため、待てば必ず現れる
 	entries := waitForLogEntryFrom(logs, "BODY-READ-FAILED", 10*time.Second)
 	if !assert.Len(t, findLogs(entries, "BODY-READ-FAILED"), 1) {
 		t.Fatalf("ボディの読み取りのエラーのログが 1 件なかった: %s", logs.String())
-	}
-
-	// AWS の接続の応答待ちでは Handle が戻らないため、ハンドラーがまだ戻っていないことを確認する
-	select {
-	case <-handlerDone:
-		t.Fatal("接続の応答待ちで止まっている Handle が戻った (想定外)")
-	case <-time.After(500 * time.Millisecond):
 	}
 }
 
