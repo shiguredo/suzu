@@ -63,6 +63,24 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 	if err != nil {
 		return nil, NewSuzuConfError(err)
 	}
+
+	// クライアントの所有権を成功時の goroutine に引き渡すまでは、エラーで return するすべての経路で
+	// クライアントを閉じる。gRPC の ClientConn は ctx の終了では閉じられないため、
+	// 閉じないまま失敗すると接続と goroutine が残る。
+	// 引き渡した後は、引き渡し先の goroutine が defer で閉じる。
+	clientOwned := false
+	defer func() {
+		if !clientOwned {
+			if cerr := client.Close(); cerr != nil {
+				zlog.Error().
+					Err(cerr).
+					Str("channel_id", header.SoraChannelID).
+					Str("connection_id", header.SoraConnectionID).
+					Send()
+			}
+		}
+	}()
+
 	stream, err := client.StreamingRecognize(ctx)
 	if err != nil {
 		return nil, &SuzuError{
@@ -96,6 +114,9 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 
 		return nil, err
 	}
+
+	// ここからクライアントの所有権を goroutine に引き渡す
+	clientOwned = true
 
 	go func() {
 		defer r.Close()
