@@ -116,6 +116,30 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 	return client, nil
 }
 
+// audioSendEndReason は、音声の送信を担当する goroutine が終了した理由
+type audioSendEndReason int
+
+const (
+	// audioSendEndSentAll は、音声をすべて送り終えたことを表す
+	// この場合は writer だけを閉じて end-of-stream を送り、確定結果を受け取れるようにする
+	audioSendEndSentAll audioSendEndReason = iota
+	// audioSendEndCanceled は、ctx が終了したことを表す
+	// この場合は送受信の両方を閉じる
+	audioSendEndCanceled
+	// audioSendEndFailed は、読み込みまたは送信のエラーで終わったことを表す
+	// この場合は送受信の両方を閉じる
+	audioSendEndFailed
+)
+
+// shouldCloseReader は、この終了理由で受信側のストリームも閉じるかを返す
+//
+// 音声をすべて送り終えた場合は、Amazon Transcribe が返す確定結果を受け取る必要があるため、
+// 受信側は閉じない。writer だけを閉じて end-of-stream を送る。
+// それ以外の理由で終わった場合は、これ以上受け取る結果がないため、送受信の両方を閉じる。
+func (r audioSendEndReason) shouldCloseReader() bool {
+	return r != audioSendEndSentAll
+}
+
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
 	config := at.Config
 
@@ -188,9 +212,27 @@ func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header
 		return nil, err
 	}
 
+	// 音声の送信を担当する goroutine
+	//
+	// 音声の送信が正常に終わった場合は、writer だけを閉じて end-of-stream を送る。
+	// stream.Close() は writer と reader の両方を閉じるため、呼ぶと Amazon Transcribe が
+	// 返す確定結果を受け取れなくなる。reader の後始末は、Handle の goroutine に任せる。
+	// 読み込みや送信のエラー、ctx の終了で終わる場合は、送受信の両方を閉じる。
 	go func() {
 		defer r.Close()
+
+		// 終了した理由。正常に音声を送り終えた場合だけ、受信側を閉じない
+		reason := audioSendEndSentAll
+
 		defer func() {
+			if !reason.shouldCloseReader() {
+				// end-of-stream を送って writer だけを閉じる
+				if err := stream.Writer.Close(); err != nil {
+					zlog.Error().Err(err).Str("session_id", at.SessionID).Send()
+				}
+				return
+			}
+
 			if err := stream.Close(); err != nil {
 				zlog.Error().Err(err).Str("session_id", at.SessionID).Send()
 			}
@@ -200,18 +242,26 @@ func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header
 		for {
 			select {
 			case <-ctx.Done():
+				reason = audioSendEndCanceled
 				return
 			default:
 			}
 
 			n, err := r.Read(frame)
 			if err != nil {
-				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
-					break
+				if errors.Is(err, io.EOF) {
+					// 音声の送信を終えたため、残りの確定結果を受け取れるよう writer だけを閉じる
+					return
+				}
+
+				if errors.Is(err, context.Canceled) {
+					reason = audioSendEndCanceled
+					return
 				}
 
 				zlog.Error().Err(err).Str("session_id", at.SessionID).Send()
-				break
+				reason = audioSendEndFailed
+				return
 			}
 			if n > 0 {
 				err := stream.Send(ctx, &types.AudioStreamMemberAudioEvent{
@@ -221,7 +271,8 @@ func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header
 				})
 				if err != nil {
 					zlog.Error().Err(err).Str("session_id", at.SessionID).Send()
-					break
+					reason = audioSendEndFailed
+					return
 				}
 			}
 		}
