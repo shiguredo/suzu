@@ -130,16 +130,29 @@ func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, head
 		return nil, err
 	}
 
-	stream, err := stt.Start(ctx, packetReader, header)
+	speechStream, err := stt.Start(ctx, packetReader, header)
 	if err != nil {
 		return nil, err
 	}
+	stream := speechStream.Stream
 
 	h.ResetRetryCount()
 
 	r, w := io.Pipe()
 
 	go func() {
+		// クライアントは、受信を終えた後にここで閉じる
+		// Start はクライアントの所有権を受け取った側に引き渡すため、送信側は閉じない
+		defer func() {
+			if cerr := speechStream.Client.Close(); cerr != nil {
+				zlog.Error().
+					Err(cerr).
+					Str("channel_id", h.ChannelID).
+					Str("connection_id", h.ConnectionID).
+					Send()
+			}
+		}()
+
 		encoder := json.NewEncoder(w)
 
 		for {
@@ -152,6 +165,13 @@ func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, head
 
 			resp, err := stream.Recv()
 			if err != nil {
+				// io.EOF は、音声の送信を終えた後に GCP がストリームを正常に終了したことを表す
+				// 正常な終了として扱い、error レベルのログも type: error の結果も出さずに終わる
+				if errors.Is(err, io.EOF) {
+					w.Close()
+					return
+				}
+
 				zlog.Error().
 					Err(err).
 					Str("channel_id", h.ChannelID).

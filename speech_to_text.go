@@ -32,7 +32,23 @@ func NewSpeechToText(config Config, languageCode string, sampleRate, channelCoun
 	}
 }
 
-func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (speechpb.Speech_StreamingRecognizeClient, error) {
+// speechToTextStream は、SpeechToText.Start が確立したストリームと、そのストリームが使うクライアント
+//
+// クライアントの後始末は、この値を受け取った側が行う。呼び出し側は、ストリームの受信を終えたら
+// Client を閉じる。gRPC の接続は ctx の終了では閉じられないため、明示的に閉じる必要がある。
+type speechToTextStream struct {
+	// Stream は音声の送受信に使うストリーム
+	Stream speechpb.Speech_StreamingRecognizeClient
+	// Client はストリームが使うクライアント。受け取った側が閉じる
+	Client *speech.Client
+}
+
+// Start は、音声の送受信のストリームを開始する
+//
+// clientOptions は、クライアントの生成時に使う追加のオプションである。呼び出し元が
+// 接続先や接続の設定を差し替えたい場合に指定する。テストからローカルのサーバーを
+// 接続先にする場合も、ここで指定する。
+func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraHeader, clientOptions ...option.ClientOption) (*speechToTextStream, error) {
 	config := stt.Config
 
 	audioData, err := receiveFirstAudioData(r)
@@ -49,8 +65,8 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 	speechpbRecognitionConfig := NewSpeechpbRecognitionConfig(recognitionConfig)
 	streamingRecognitionConfig := NewStreamingRecognitionConfig(speechpbRecognitionConfig, config.GcpSingleUtterance, config.GcpInterimResults)
 
-	var opts []option.ClientOption
 	credentialFile := config.GcpCredentialFile
+	var opts []option.ClientOption
 	if credentialFile != "" {
 		opt, err := gcpAuthCredentialsOption(credentialFile)
 		if err != nil {
@@ -58,6 +74,8 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 		}
 		opts = append(opts, opt)
 	}
+	// 呼び出し元が指定した追加のオプションを加える
+	opts = append(opts, clientOptions...)
 
 	client, err := speech.NewClient(ctx, opts...)
 	if err != nil {
@@ -115,12 +133,16 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 		return nil, err
 	}
 
-	// ここからクライアントの所有権を goroutine に引き渡す
+	// ここからクライアントの所有権を呼び出し元に引き渡す
 	clientOwned = true
 
+	// 音声の送信だけを担当する goroutine
+	//
+	// クライアントは閉じない。閉じると受信側のストリームも切られ、音声の終了後に
+	// GCP が返す最終結果を受け取れなくなる。half-close の CloseSend だけを呼び、
+	// クライアントの後始末は、ストリームを受け取った側 (Handle の goroutine) に任せる。
 	go func() {
 		defer r.Close()
-		defer client.Close()
 		defer stream.CloseSend()
 
 		for {
@@ -156,7 +178,10 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 		}
 	}()
 
-	return stream, nil
+	return &speechToTextStream{
+		Stream: stream,
+		Client: client,
+	}, nil
 }
 
 type RecognitionConfig struct {
