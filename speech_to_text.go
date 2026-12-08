@@ -43,7 +43,12 @@ type speechToTextStream struct {
 	Client *speech.Client
 }
 
-func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraHeader, opts ...option.ClientOption) (*speechToTextStream, error) {
+// Start は、音声の送受信のストリームを開始する
+//
+// clientOptions は、クライアントの生成時に使う追加のオプションである。呼び出し元が
+// 接続先や接続の設定を差し替えたい場合に指定する。テストからローカルのサーバーを
+// 接続先にする場合も、ここで指定する。
+func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraHeader, clientOptions ...option.ClientOption) (*speechToTextStream, error) {
 	config := stt.Config
 
 	audioData, err := receiveFirstAudioData(r)
@@ -61,6 +66,7 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 	streamingRecognitionConfig := NewStreamingRecognitionConfig(speechpbRecognitionConfig, config.GcpSingleUtterance, config.GcpInterimResults)
 
 	credentialFile := config.GcpCredentialFile
+	var opts []option.ClientOption
 	if credentialFile != "" {
 		opt, err := gcpAuthCredentialsOption(credentialFile)
 		if err != nil {
@@ -68,6 +74,8 @@ func (stt SpeechToText) Start(ctx context.Context, r io.ReadCloser, header soraH
 		}
 		opts = append(opts, opt)
 	}
+	// 呼び出し元が指定した追加のオプションを加える
+	opts = append(opts, clientOptions...)
 
 	client, err := speech.NewClient(ctx, opts...)
 	if err != nil {

@@ -164,6 +164,7 @@ func TestSpeechToTextStartReturnsEOFAfterStreamEnd(t *testing.T) {
 	opts := startFinalResultServerForTest(t, 10*time.Millisecond)
 
 	stt := NewSpeechToText(Config{}, "ja-JP", 48000, 1)
+
 	r := io.NopCloser(strings.NewReader("\xfc\xff\xfe"))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
