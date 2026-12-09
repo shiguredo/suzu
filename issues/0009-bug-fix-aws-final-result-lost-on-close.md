@@ -1,7 +1,7 @@
 # 音声の終了時に Amazon Transcribe のストリームの受信側も閉じてしまい最終結果を受け取れない
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-09
 - Branch: feature/fix-aws-final-result-lost-on-close
 - Polished: 2026-11-23
 
@@ -28,3 +28,26 @@
 - 音声の送信を終えた後も、送信用の goroutine が受信側を閉じないため、AWS が返す確定結果を `AmazonTranscribeV2Handler.Handle` の goroutine が受け取り、クライアントへ送信できる。
 - `stream.Close()` が、`Handle` の goroutine が `stream.Events()` を最後まで読み終えた場合と ctx がキャンセルされた場合に呼ばれ、送信側と受信側の両方が閉じられる。
 - 読み込みエラーまたは送信エラーで終了する経路でも、送信側と受信側の両方が閉じられる。
+
+## 解決方法
+
+- `amazon_transcribe_v2.go` の送信用の goroutine が、終了した理由に応じて閉じる対象を選ぶようにした。
+  - 音声をすべて送り終えた場合 (`io.EOF`) は、`stream.Writer.Close()` だけを呼ぶ。これは end-of-stream を送って writer を閉じるため、Amazon Transcribe が返す確定結果を `stream.Events()` で受け取れる。
+  - `ctx` の終了、および読み込みまたは送信のエラーで終わった場合は、これまでどおり `stream.Close()` で送受信の両方を閉じる。
+- 終了の理由を表す `audioSendEndReason` と、受信側を閉じるかを返す `shouldCloseReader` を追加した。
+- `amazon_transcribe_v2_handler.go` の受信側の `defer stream.Close()` はそのまま残した。送信側が writer だけを閉じた場合も、ここで reader を閉じる。`stream.Close()` は `closeOnce` で冪等なため、両方から呼ばれても問題ない。
+- 実機での確認で、受信ループに不具合があることが分かったため、あわせて修正した。
+  - `stream.Events()` のチャネルが閉じた場合、受信する値はゼロ値 (nil) になる。以前はこれを型スイッチの `default: break L` で扱っており、正常な終了と想定していないイベントを区別できなかった。
+  - `event, ok := <-stream.Events()` として `ok` でチャネルが閉じたことを判別し、別の経路として扱うようにした。想定していないイベントの場合は、これ以上受け取らないことをコメントで明示した。
+- テストを追加した (`amazon_transcribe_v2_close_test.go`)。
+  - `TestAudioSendEndReasonShouldCloseReader`: 音声の送信を終えた場合は受信側を閉じず、`ctx` の終了とエラーでは閉じることを確認する。
+- 実際の AWS に接続して確認した。
+  - 送信用の goroutine が EOF に達した後も受信を続け、確定結果 (`is_partial: false`) を 107 件目で受け取った。
+  - `stream.Err()` は nil で、正常に終了した。
+  - Wireshark で確認すると、クライアントが GOAWAY を送り、suzu が GOAWAY を返した後も、suzu が最後の DATA として確定結果 (`is_partial: false`) を送っていた。
+  - このため、最終結果を取りこぼさずにクライアントへ送れるようになった。
+
+## 補足
+
+- 送信用の goroutine は `Start` の中で起動し、SDK が生成したイベントストリームを使うため、テストから終了の理由を再現できない。そのため、理由ごとに受信側を閉じるかという判断だけを単体テストで確認している。
+- クライアントが GOAWAY を送った後に DATA を読むかどうかは、クライアントの実装に依存する。これは Suzu の範囲外である。
