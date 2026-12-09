@@ -141,7 +141,21 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 	r, w := io.Pipe()
 
 	go func() {
-		defer stream.Close()
+		// 受信を終えたら、送受信の両方を閉じる
+		//
+		// 音声の送信を正常に終えた場合は、送信用の goroutine が writer だけを閉じている。
+		// その場合も、残りの reader をここで閉じる必要がある。
+		// stream.Close() は冪等なので、送信用の goroutine が先に閉じていても問題ない。
+		defer func() {
+			if err := stream.Close(); err != nil {
+				zlog.Error().
+					Err(err).
+					Str("channel_id", h.ChannelID).
+					Str("connection_id", h.ConnectionID).
+					Str("session_id", at.SessionID).
+					Send()
+			}
+		}()
 
 		encoder := json.NewEncoder(w)
 
@@ -152,7 +166,13 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 				// context がキャンセルされた場合は終了
 				w.Close()
 				return
-			case event := <-stream.Events():
+			case event, ok := <-stream.Events():
+				// チャネルが閉じた場合は、ストリームが正常に終了したことを表す
+				// 閉じたチャネルからの受信はゼロ値 (nil) を返すため、ok で区別する
+				if !ok {
+					break L
+				}
+
 				switch e := event.(type) {
 				case *types.TranscriptResultStreamMemberTranscriptEvent:
 					if h.OnResultFunc != nil {
@@ -185,6 +205,7 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 						}
 					}
 				default:
+					// 想定していないイベントの場合は、これ以上受け取らない
 					break L
 				}
 			}
