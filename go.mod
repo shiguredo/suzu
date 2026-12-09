@@ -1,6 +1,6 @@
 module github.com/shiguredo/suzu
 
-go 1.27.4
+go 1.27.5
 
 require (
 	cloud.google.com/go/speech v1.38.1
