@@ -99,7 +99,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			for {
 				select {
@@ -127,7 +127,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			count := 0
 		L:
@@ -165,7 +165,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
 
 		L:
 			for {
@@ -194,7 +194,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionSilentPacket,
 			}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			count := 0
 		L:
@@ -227,7 +227,7 @@ func TestOpusPacketReader(t *testing.T) {
 
 			// silent packet 無効化
 			packetReaderOptions := []packetReaderOption{}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			for {
 				select {
@@ -253,7 +253,7 @@ func TestOpusPacketReader(t *testing.T) {
 
 			// silent packet 無効化
 			packetReaderOptions := []packetReaderOption{}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			count := 0
 		L:
@@ -286,7 +286,7 @@ func TestOpusPacketReader(t *testing.T) {
 			ctx := t.Context()
 
 			packetReaderOptions := []packetReaderOption{}
-			opusCh, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
 
 		L:
 			for {
@@ -312,7 +312,7 @@ func TestOpusPacketReader(t *testing.T) {
 			ctx := t.Context()
 
 			packetReaderOptions := []packetReaderOption{}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 		L:
 			for {
@@ -342,7 +342,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionReadPacketWithHeader,
 			}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 			for {
 				select {
@@ -368,7 +368,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionReadPacketWithHeader,
 			}
-			opusCh, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, &r, packetReaderOptions)
 
 		L:
 			for {
@@ -396,7 +396,7 @@ func TestOpusPacketReader(t *testing.T) {
 			packetReaderOptions := []packetReaderOption{
 				optionReadPacketWithHeader,
 			}
-			opusCh, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
+			opusCh, _, _ := newOpusChannel(ctx, c, r, packetReaderOptions)
 
 		L:
 			for {
@@ -624,7 +624,7 @@ func TestOggFileWriting(t *testing.T) {
 
 		ctx := t.Context()
 
-		opusCh, _ := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
+		opusCh, _, _ := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
 
 		header := soraHeader{
 			SoraChannelID:    "ogg-test",
@@ -675,7 +675,7 @@ func TestOggFileWriting(t *testing.T) {
 
 		ctx := t.Context()
 
-		opusCh, _ := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
+		opusCh, _, _ := newOpusChannel(ctx, c, r, newPacketReaderOptions(c))
 
 		header := soraHeader{
 			SoraChannelID:    "ogg-test",
@@ -1052,7 +1052,7 @@ func TestNewOpusChannelReadErrorNotifies(t *testing.T) {
 	defer cancel()
 
 	// opusCh はこのテストでは読まない
-	_, bodyEvent := newOpusChannel(ctx, c, body, newPacketReaderOptions(c))
+	_, bodyEvent, _ := newOpusChannel(ctx, c, body, newPacketReaderOptions(c))
 
 	// ボディの Read をエラーにする
 	if err := body.Close(); err != nil {
