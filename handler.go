@@ -120,7 +120,33 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// 読み込み時の追加処理のオプション関数指定
 		packetReaderOptions := newPacketReaderOptions(*s.config)
 
-		opusCh, bodyEvent := newOpusChannel(ctx, *s.config, r.Body, packetReaderOptions)
+		opusCh, bodyEvent, readDone := newOpusChannel(ctx, *s.config, r.Body, packetReaderOptions)
+
+		// ハンドラーが return するときは、リクエストのボディを読む goroutine が終了するまで待つ
+		//
+		// net/http の Handler の契約では、ServeHTTP の終了後、または終了と並行して Request.Body を
+		// 読むことは正しくない。defer は後から登録したものが先に実行されるため、この defer は
+		// 上の defer cancel() より先に実行される。
+		// 次の順に実行する。
+		//   1. cancel(): opusCh への送信で止まっている読み込みの goroutine を ctx.Done() で終了させる
+		//      ボディを閉じるだけでは、送信で止まっている goroutine は終了しない
+		//   2. r.Body.Close(): ボディを閉じる。net/http の r.Body の Close は複数回呼んでも安全である
+		//      closeOnDone も ctx の終了時に r.Body を閉じるが、どちらが先でも問題ない
+		//   3. readDone が閉じるのを待つ: ボディを読む goroutine の終了を待つ
+		// 待つのはボディを読む goroutine だけとする。ボディを読むのは readPacket の goroutine だけであり、
+		// ResponseWriter を使うのはこのハンドラーの goroutine だけである。
+		defer func() {
+			cancel()
+			if err := r.Body.Close(); err != nil {
+				zlog.Error().
+					Err(err).
+					Str("channel_id", h.SoraChannelID).
+					Str("connection_id", h.SoraConnectionID).
+					Send()
+			}
+			<-readDone
+		}()
+
 		serviceHandler, err := getServiceHandler(serviceType, *s.config, h.SoraChannelID, h.SoraConnectionID, sampleRate, channelCount, languageCode, onResultFunc)
 		if err != nil {
 			zlog.Error().
@@ -702,10 +728,14 @@ func (e *bodyReadEvent) events() <-chan error {
 //
 // あわせて、リクエストのボディの読み取りのエラーを通知する *bodyReadEvent を返す
 // 呼び出し元は、外部サービスへの接続待ちで Handle が止まっている間も、events() で切断を検出できる
-func newOpusChannel(ctx context.Context, c Config, r io.ReadCloser, fs []packetReaderOption) (chan opus, *bodyReadEvent) {
+// newOpusChannel は、受信した Payload の channel と、リクエストのボディの読み込みの後始末に使う値を返す
+//
+// bodyEvent はボディの Read が返したエラーを通知し、readDone はボディを読む goroutine が
+// 終了したときに閉じる。ハンドラーは readDone が閉じるのを待ってから return する
+func newOpusChannel(ctx context.Context, c Config, r io.ReadCloser, fs []packetReaderOption) (chan opus, *bodyReadEvent, <-chan struct{}) {
 	// 受信した Payload を読み込み、読み込んだデータを受け取る channel を返す
 	// 通知先はオプション関数の連鎖の外側で返し、packetReaderOption のシグネチャは変えない
-	packetCh, bodyEvent := readPacket(ctx, r)
+	packetCh, bodyEvent, readDone := readPacket(ctx, r)
 	opusCh := packetCh
 
 	// 読み込み時の追加処理を順番に適用する
@@ -713,21 +743,29 @@ func newOpusChannel(ctx context.Context, c Config, r io.ReadCloser, fs []packetR
 		opusCh = f(ctx, c, opusCh)
 	}
 
-	return opusCh, bodyEvent
+	return opusCh, bodyEvent, readDone
 }
 
 // 受信した Payload を読み込み、読み込んだデータを受け取る channel を返す
 //
-// あわせて、リクエストのボディの Read が返したエラーを通知する *bodyReadEvent を返す
+// あわせて、リクエストのボディの Read が返したエラーを通知する *bodyReadEvent と、
+// 読み込みの goroutine が終了したときに閉じる channel を返す
 // PAYLOAD-TOO-LARGE のようにオプション関数が作るエラーは切断ではないため通知しない
-func readPacket(ctx context.Context, opusReader io.ReadCloser) (chan opus, *bodyReadEvent) {
+//
+// 読み込みの終了を呼び出し元が待てるようにするのは、net/http の Handler の契約を守るためである
+// ServeHTTP の終了後、または終了と並行して Request.Body を読むことは正しくない
+// ハンドラーは、この channel が閉じるのを待ってから return する
+func readPacket(ctx context.Context, opusReader io.ReadCloser) (chan opus, *bodyReadEvent, <-chan struct{}) {
 	ch := make(chan opus)
 	bodyEvent := newBodyReadEvent()
+	// 読み込みの goroutine が終了したときに閉じる
+	readDone := make(chan struct{})
 
 	// コンテキストが閉じられたときに opusReader を閉じる
 	closeOnDone(ctx, opusReader)
 
 	go func() {
+		defer close(readDone)
 		defer close(ch)
 
 		for {
@@ -765,7 +803,7 @@ func readPacket(ctx context.Context, opusReader io.ReadCloser) (chan opus, *body
 		}
 	}()
 
-	return ch, bodyEvent
+	return ch, bodyEvent, readDone
 }
 
 func silentPacket() []byte {
