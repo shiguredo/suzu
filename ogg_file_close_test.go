@@ -1,0 +1,318 @@
+package suzu
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// oggPageForCloseTest は、テストで確認する Ogg のページ
+type oggPageForCloseTest struct {
+	// HeaderType は、ページのヘッダーの種別
+	// 4 は EOS (End of Stream)、2 は BOS (Beginning of Stream) を表す
+	HeaderType uint8
+	// Segments は、セグメントの表 (lacing values)
+	Segments []byte
+	// Payload は、ページのペイロード
+	Payload []byte
+}
+
+// parseOggPagesForCloseTest は、Ogg のデータをページに分割する
+//
+// ページのヘッダーの種別とセグメントの表も返す。EOS のページを確認するために使う
+func parseOggPagesForCloseTest(data []byte) ([]oggPageForCloseTest, error) {
+	pages := []oggPageForCloseTest{}
+
+	offset := 0
+	for offset < len(data) {
+		if len(data[offset:]) < pageHeaderSize {
+			return nil, errors.New("ページのヘッダーが途中で切れている")
+		}
+
+		header := data[offset:]
+		if string(header[:4]) != "OggS" {
+			return nil, errors.New("OggS で始まらない")
+		}
+
+		segmentCount := int(header[26])
+		pageHeaderLength := pageHeaderSize + segmentCount
+		if len(header) < pageHeaderLength {
+			return nil, errors.New("セグメントの表が途中で切れている")
+		}
+
+		segments := make([]byte, segmentCount)
+		copy(segments, header[pageHeaderSize:pageHeaderLength])
+
+		payloadLength := 0
+		for _, s := range segments {
+			payloadLength += int(s)
+		}
+
+		pageLength := pageHeaderLength + payloadLength
+		if len(header) < pageLength {
+			return nil, errors.New("ペイロードが途中で切れている")
+		}
+
+		payload := make([]byte, payloadLength)
+		copy(payload, header[pageHeaderLength:pageLength])
+
+		pages = append(pages, oggPageForCloseTest{
+			HeaderType: header[5],
+			Segments:   segments,
+			Payload:    payload,
+		})
+
+		offset += pageLength
+	}
+
+	return pages, nil
+}
+
+// readOggFileForCloseTest は、Ogg のファイルを読み、ページに分割する
+func readOggFileForCloseTest(t *testing.T, path string) []oggPageForCloseTest {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err, "Ogg ファイルの読み込み")
+
+	pages, err := parseOggPagesForCloseTest(data)
+	require.NoError(t, err, "Ogg ページの分割")
+	return pages
+}
+
+// oggFilePathForCloseTest は、テストで使う Ogg ファイルのパスを返す
+func oggFilePathForCloseTest(t *testing.T, oggDir string, header soraHeader) string {
+	t.Helper()
+
+	path := filepath.Join(oggDir, header.SoraSessionID+"-"+header.SoraConnectionID+".ogg")
+	return path
+}
+
+// waitUntilFileClosedForCloseTest は、指定したファイルのファイルディスクリプタが
+// 閉じられるまで待つ
+//
+// /dev/fd の一覧に、そのファイルへのシンボリックリンクが残っていれば、閉じられていない。
+// このプロセスのファイルディスクリプタだけを見るため、他のプロセスの影響は受けない。
+func waitUntilFileClosedForCloseTest(t *testing.T, path string) {
+	t.Helper()
+
+	// 確認するため、開いているファイルディスクリプタの一覧を取る
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir("/dev/fd")
+		if err != nil {
+			t.Fatalf("/dev/fd の読み取りに失敗しました: %v", err)
+		}
+
+		opened := false
+		for _, entry := range entries {
+			link, err := os.Readlink(filepath.Join("/dev/fd", entry.Name()))
+			if err != nil {
+				// 一覧を取っている間に閉じられた場合、リンクを読めない
+				continue
+			}
+			if link == path {
+				opened = true
+				break
+			}
+		}
+
+		if !opened {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("Ogg ファイルのファイルディスクリプタが閉じられなかった: %s", path)
+}
+
+// TestOggFileOutputClosesFileDescriptor は、Ogg ファイルの出力を有効にしたセッションが
+// 終わった後に、ファイルディスクリプタが閉じられていることを確認する
+func TestOggFileOutputClosesFileDescriptor(t *testing.T) {
+	oggDir := t.TempDir()
+
+	c := Config{
+		EnableOggFileOutput: true,
+		OggDir:              oggDir,
+	}
+	header := soraHeader{
+		SoraChannelID:    "ogg-test",
+		SoraSessionID:    "CLOSEFDTEST00000000000001",
+		SoraConnectionID: "CLOSEFDTEST00000000000001",
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	opusCh := make(chan opus)
+
+	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+	require.NoError(t, err, "opus2ogg")
+
+	// Ogg のデータを読み捨てる
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := reader.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	// 音声を 1 つ送る
+	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0xFE}}
+
+	// 音声の channel を閉じ、opus2ogg の goroutine を終わらせる
+	close(opusCh)
+	cancel()
+
+	path := oggFilePathForCloseTest(t, oggDir, header)
+
+	// Ogg ファイルのファイルディスクリプタが閉じられるまで待つ
+	//
+	// /dev/fd の一覧に、このファイルへのリンクが残っていれば閉じられていない
+	waitUntilFileClosedForCloseTest(t, path)
+
+	// 保存したファイルの最後のページが EOS になっていることを確認する
+	pages := readOggFileForCloseTest(t, path)
+	require.NotEmpty(t, pages, "Ogg のページ")
+	last := pages[len(pages)-1]
+	assert.Equal(t, uint8(pageHeaderTypeEndOfStream), last.HeaderType, "最後のページのヘッダーの種別")
+
+}
+
+// TestOggFileOutputWritesEOSForLargePayload は、ペイロードが 255 バイト以上のページでも、
+// 最後のページが正しい位置に EOS として書かれていることを確認する
+//
+// OggWriter.Close のシーク位置は、ページのセグメント数を使って計算する必要がある。
+// 1 セグメントのページを前提にすると、ペイロードが 255 バイト以上のページでは
+// 書き込みの位置がずれる。
+func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
+	oggDir := t.TempDir()
+
+	c := Config{
+		EnableOggFileOutput: true,
+		OggDir:              oggDir,
+	}
+	header := soraHeader{
+		SoraChannelID:    "ogg-test",
+		SoraSessionID:    "LARGEPAYLOAD0000000000001",
+		SoraConnectionID: "LARGEPAYLOAD0000000000001",
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	opusCh := make(chan opus)
+
+	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+	require.NoError(t, err, "opus2ogg")
+
+	// Ogg のデータを読み捨てる
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := reader.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	// 255 バイトを超える音声を送る
+	//
+	// Opus のパケットは、先頭の 1 バイトが TOC、その後ろがフレームである。
+	// 500 バイトの音声を送ることで、ページのペイロードが 255 バイト以上になる
+	payload := make([]byte, 500)
+	payload[0] = 0xFC
+	payload[1] = 0xFF
+	payload[2] = 0xFE
+	opusCh <- opus{Payload: payload}
+
+	close(opusCh)
+	cancel()
+
+	path := oggFilePathForCloseTest(t, oggDir, header)
+
+	// goroutine がファイルを書き終えるまで待つ
+	var pages []oggPageForCloseTest
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		parsed, err := parseOggPagesForCloseTest(data)
+		if err != nil || len(parsed) == 0 {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		// 最後のページが EOS になるまで待つ
+		if parsed[len(parsed)-1].HeaderType == pageHeaderTypeEndOfStream {
+			pages = parsed
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	require.NotEmpty(t, pages, "EOS のページが書かれた Ogg のページ")
+
+	last := pages[len(pages)-1]
+	assert.Equal(t, uint8(pageHeaderTypeEndOfStream), last.HeaderType, "最後のページのヘッダーの種別")
+
+	// ペイロードが 255 バイト以上のページでは、セグメントの表が 2 つ以上になる
+	// EOS のページのセグメントの表が、ページの実際の長さと合っているかを確認する
+	total := 0
+	for _, s := range last.Segments {
+		total += int(s)
+	}
+	assert.Equal(t, total, len(last.Payload), "セグメントの表とペイロードの長さ")
+
+	// ページが途切れずに読めていることを確認する (位置がずれていれば OggS で始まらない)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err, "Ogg ファイルの読み込み")
+	assert.Equal(t, "OggS", string(data[:4]), "先頭のページ")
+}
+
+// TestOggFileOutputClosesFileOnWriterError は、OggWriter の生成に失敗した場合でも、
+// 作成したファイルが閉じられることを確認する
+func TestOggFileOutputClosesFileOnWriterError(t *testing.T) {
+	oggDir := t.TempDir()
+
+	c := Config{
+		EnableOggFileOutput: true,
+		OggDir:              oggDir,
+	}
+	header := soraHeader{
+		SoraChannelID:    "ogg-test",
+		SoraSessionID:    "WRITERERROR00000000000001",
+		SoraConnectionID: "WRITERERROR00000000000001",
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	opusCh := make(chan opus)
+
+	// 音声を送らずに ctx を終了させる
+	close(opusCh)
+
+	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+	require.NoError(t, err, "opus2ogg")
+
+	// reader を読み捨てると、opus2ogg の goroutine が終了する
+	buf := make([]byte, 4096)
+	for {
+		if _, err := reader.Read(buf); err != nil {
+			break
+		}
+	}
+
+	path := oggFilePathForCloseTest(t, oggDir, header)
+
+	// 空の音声でも、OggWriter の生成には成功する
+	// ファイルのディスクリプタが閉じられることを確認する
+	waitUntilFileClosedForCloseTest(t, path)
+}

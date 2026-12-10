@@ -560,12 +560,46 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 	multiWriter := io.MultiWriter(writers...)
 
 	go func() {
+		// ファイルを閉じたかどうか
+		//
+		// OggWriter.Close はファイルを閉じるため、OggWriter を生成できた場合はそちらに任せる。
+		// OggWriter を生成できなかった場合は、ここで作ったファイルを閉じる必要がある。
+		fileClosed := false
+
+		// 作成したファイルは、この goroutine のどの経路でも必ず閉じる
+		if f != nil {
+			defer func() {
+				if fileClosed {
+					return
+				}
+				if err := f.Close(); err != nil {
+					zlog.Error().
+						Err(err).
+						Str("channel_id", header.SoraChannelID).
+						Str("connection_id", header.SoraConnectionID).
+						Send()
+				}
+			}()
+		}
+
 		o, err := NewWithoutHeader(multiWriter, sampleRate, channelCount)
 		if err != nil {
 			oggWriter.CloseWithError(err)
 			return
 		}
-		defer o.Close()
+		defer func() {
+			// OggWriter.Close は、EOS のページを書き終えてからファイルを閉じる
+			// エラーを捨てると、ファイルの書き込みに失敗したことに気づけないため記録する
+			if err := o.Close(); err != nil {
+				zlog.Error().
+					Err(err).
+					Str("channel_id", header.SoraChannelID).
+					Str("connection_id", header.SoraConnectionID).
+					Send()
+			}
+			// ファイルの後始末は OggWriter に任せた
+			fileClosed = true
+		}()
 
 		if c.EnableOggFileOutput {
 			o.fd = f

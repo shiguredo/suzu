@@ -1,8 +1,6 @@
-diff --git a/_third_party/pion/oggwriter.go b/_third_party/pion/oggwriter.go
-index 0852e38..edd1c90 100644
 --- a/_third_party/pion/oggwriter.go
 +++ b/_third_party/pion/oggwriter.go
-@@ -2,7 +2,7 @@
+@@ -2,17 +2,17 @@
  // SPDX-License-Identifier: MIT
  
  // Package oggwriter implements OGG media container writer
@@ -11,7 +9,10 @@ index 0852e38..edd1c90 100644
  
  import (
  	"encoding/binary"
-@@ -12,7 +12,6 @@ import (
+ 	"errors"
++	"fmt"
+ 	"io"
+ 	"os"
  
  	"github.com/pion/rtp"
  	"github.com/pion/rtp/codecs"
@@ -19,19 +20,12 @@ index 0852e38..edd1c90 100644
  )
  
  const (
-@@ -68,7 +67,7 @@ func NewWith(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter,
- 		stream:        out,
- 		sampleRate:    sampleRate,
- 		channelCount:  channelCount,
--		serial:        util.RandUint32(),
-+		serial:        RandUint32(),
- 		checksumTable: generateChecksumTable(),
- 
- 		// Timestamp and Granule MUST start from 1
-@@ -83,6 +82,31 @@ func NewWith(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter,
+@@ -56,6 +56,31 @@
+ 	}
+ 	writer.fd = f
  	return writer, nil
- }
- 
++}
++
 +func NewWithoutHeader(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter, error) {
 +	if out == nil {
 +		return nil, errFileNotOpened
@@ -55,8 +49,56 @@ index 0852e38..edd1c90 100644
 +
 +func (i *OggWriter) WriteHeaders() error {
 +	return i.writeHeaders()
-+}
+ }
+ 
+ // NewWith initialize a new OGG Opus writer with an io.Writer output
+@@ -68,7 +93,7 @@
+ 		stream:        out,
+ 		sampleRate:    sampleRate,
+ 		channelCount:  channelCount,
+-		serial:        util.RandUint32(),
++		serial:        RandUint32(),
+ 		checksumTable: generateChecksumTable(),
+ 
+ 		// Timestamp and Granule MUST start from 1
+@@ -228,18 +253,37 @@
+ 	}
+ 
+ 	// Seek back one page, we need to update the header and generate new CRC
+-	pageOffset, err := i.fd.Seek(-1*int64(i.lastPayloadSize+pageHeaderSize+1), 2)
++	//
++	// ページは、ヘッダー (pageHeaderSize)、セグメントの表 (nSegments)、ペイロードで構成される
++	// セグメントは最大 255 バイトであり、createPage の nSegments と同じ式で求める
++	nSegments := int64(i.lastPayloadSize/255) + 1
 +
- /*
-     ref: https://tools.ietf.org/html/rfc7845.html
-     https://git.xiph.org/?p=opus-tools.git;a=blob;f=src/opus_header.c#l219
++	pageOffset, err := i.fd.Seek(-1*(int64(i.lastPayloadSize)+pageHeaderSize+nSegments), 2)
+ 	if err != nil {
++		// シークに失敗した場合も、ファイルは必ず閉じる
++		if cerr := i.fd.Close(); cerr != nil {
++			return fmt.Errorf("シークに失敗し、ファイルの Close にも失敗した: %w (Close: %v)", err, cerr)
++		}
+ 		return err
+ 	}
+ 
+ 	payload := make([]byte, i.lastPayloadSize)
+-	if _, err := i.fd.ReadAt(payload, pageOffset+pageHeaderSize+1); err != nil {
++	if _, err := i.fd.ReadAt(payload, pageOffset+pageHeaderSize+nSegments); err != nil {
++		if cerr := i.fd.Close(); cerr != nil {
++			return fmt.Errorf("読み出しに失敗し、ファイルの Close にも失敗した: %w (Close: %v)", err, cerr)
++		}
+ 		return err
+ 	}
+ 
+ 	data := i.createPage(payload, pageHeaderTypeEndOfStream, i.previousGranulePosition, i.pageIndex-1)
+-	if err := i.writeToStream(data); err != nil {
++	// EOS のページの書き直しはファイルにだけ行う
++	//
++	// writeToStream の書き込み先は、ファイルと pipe をまとめた io.MultiWriter である
++	// pipe は先に閉じられている場合があり、その場合は MultiWriter 全体でエラーになる
++	if _, err := i.fd.WriteAt(data, pageOffset); err != nil {
++		if cerr := i.fd.Close(); cerr != nil {
++			return fmt.Errorf("EOS のページの書き込みに失敗し、ファイルの Close にも失敗した: %w (Close: %v)", err, cerr)
++		}
+ 		return err
+ 	}
+ 
