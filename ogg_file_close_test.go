@@ -276,9 +276,14 @@ func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
 	assert.Equal(t, "OggS", string(data[:4]), "先頭のページ")
 }
 
-// TestOggFileOutputClosesFileOnWriterError は、OggWriter の生成に失敗した場合でも、
-// 作成したファイルが閉じられることを確認する
-func TestOggFileOutputClosesFileOnWriterError(t *testing.T) {
+// TestOggFileOutputWithoutAudioDoesNotLogError は、音声を 1 つも受信せずに終わった場合でも、
+// ファイルが閉じられ、エラーのログが出ないことを確認する
+//
+// 音声を受信する前に ctx が終わる、channel が閉じる、エラーを受け取るのいずれでも、
+// OggWriter はページを 1 枚も書かない。
+// その状態で最後のページを書き直そうとすると、空のファイルへのシークが失敗し、
+// 正常な終了がエラーのログになる。
+func TestOggFileOutputWithoutAudioDoesNotLogError(t *testing.T) {
 	oggDir := t.TempDir()
 
 	c := Config{
@@ -287,32 +292,63 @@ func TestOggFileOutputClosesFileOnWriterError(t *testing.T) {
 	}
 	header := soraHeader{
 		SoraChannelID:    "ogg-test",
-		SoraSessionID:    "WRITERERROR00000000000001",
-		SoraConnectionID: "WRITERERROR00000000000001",
+		SoraSessionID:    "NOAUDIO000000000000000001",
+		SoraConnectionID: "NOAUDIO000000000000000001",
 	}
+
+	// このテストの範囲だけのログを取る
+	logs := captureLog(t)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	opusCh := make(chan opus)
 
-	// 音声を送らずに ctx を終了させる
+	// 音声を送らずに channel を閉じる
 	close(opusCh)
 
 	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
 	require.NoError(t, err, "opus2ogg")
 
 	// reader を読み捨てると、opus2ogg の goroutine が終了する
-	buf := make([]byte, 4096)
-	for {
-		if _, err := reader.Read(buf); err != nil {
-			break
+	readLoopDone := make(chan struct{})
+	go func() {
+		defer close(readLoopDone)
+		buf := make([]byte, 4096)
+		for {
+			if _, err := reader.Read(buf); err != nil {
+				return
+			}
 		}
-	}
+	}()
 
 	path := oggFilePathForCloseTest(t, oggDir, header)
 
-	// 空の音声でも、OggWriter の生成には成功する
 	// ファイルのディスクリプタが閉じられることを確認する
 	waitUntilFileClosedForCloseTest(t, path)
+
+	// reader の読み捨てが終わり、opus2ogg の goroutine が終了したことを確認する
+	//
+	// OggWriter.Close は、ファイルを閉じた後にエラーを返す。そのエラーは opus2ogg の
+	// goroutine が記録するため、goroutine が終了してからログを確認する。
+	select {
+	case <-readLoopDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("opus2ogg の goroutine が終了しなかった")
+	}
+
+	// goroutine が終了しても、その最後のログの書き込みは並行して進む
+	// ログが記録される余地のある短い時間だけ待ってから確認する
+	time.Sleep(50 * time.Millisecond)
+
+	// エラーのログが出ていないことを確認する
+	//
+	// ログのレベルは level フィールドに入る
+	var errorEntries []map[string]any
+	for _, entry := range logEntriesForTest(logs) {
+		if entry["level"] == "error" {
+			errorEntries = append(errorEntries, entry)
+		}
+	}
+	assert.Empty(t, errorEntries, "エラーのログ")
 }

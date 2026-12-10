@@ -20,12 +20,10 @@
  )
  
  const (
-@@ -56,6 +56,31 @@
- 	}
- 	writer.fd = f
+@@ -58,6 +58,31 @@
  	return writer, nil
-+}
-+
+ }
+ 
 +func NewWithoutHeader(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter, error) {
 +	if out == nil {
 +		return nil, errFileNotOpened
@@ -49,9 +47,11 @@
 +
 +func (i *OggWriter) WriteHeaders() error {
 +	return i.writeHeaders()
- }
- 
++}
++
  // NewWith initialize a new OGG Opus writer with an io.Writer output
+ func NewWith(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter, error) {
+ 	if out == nil {
 @@ -68,7 +93,7 @@
  		stream:        out,
  		sampleRate:    sampleRate,
@@ -61,11 +61,21 @@
  		checksumTable: generateChecksumTable(),
  
  		// Timestamp and Granule MUST start from 1
-@@ -228,18 +253,37 @@
+@@ -227,19 +252,46 @@
+ 		return nil
  	}
  
- 	// Seek back one page, we need to update the header and generate new CRC
+-	// Seek back one page, we need to update the header and generate new CRC
 -	pageOffset, err := i.fd.Seek(-1*int64(i.lastPayloadSize+pageHeaderSize+1), 2)
++	// ページを 1 枚も書いていない場合 (音声を 1 つも受信せずに終わった場合) は、
++	// 書き直す最後のページが存在しない。シークや読み出しを行わず、ファイルを閉じる
++	//
++	// 空のファイルに対する末尾からのシークは失敗し、正常な終了がエラーになる
++	if i.pageIndex == 0 && i.lastPayloadSize == 0 {
++		return i.fd.Close()
++	}
++
++	// Seek back one page, we need to update the header and generate new CRC
 +	//
 +	// ページは、ヘッダー (pageHeaderSize)、セグメントの表 (nSegments)、ペイロードで構成される
 +	// セグメントは最大 255 バイトであり、createPage の nSegments と同じ式で求める
