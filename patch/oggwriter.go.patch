@@ -1,8 +1,6 @@
-diff --git a/_third_party/pion/oggwriter.go b/_third_party/pion/oggwriter.go
-index 0852e38..edd1c90 100644
 --- a/_third_party/pion/oggwriter.go
 +++ b/_third_party/pion/oggwriter.go
-@@ -2,7 +2,7 @@
+@@ -2,17 +2,17 @@
  // SPDX-License-Identifier: MIT
  
  // Package oggwriter implements OGG media container writer
@@ -11,7 +9,10 @@ index 0852e38..edd1c90 100644
  
  import (
  	"encoding/binary"
-@@ -12,7 +12,6 @@ import (
+ 	"errors"
++	"fmt"
+ 	"io"
+ 	"os"
  
  	"github.com/pion/rtp"
  	"github.com/pion/rtp/codecs"
@@ -19,16 +20,24 @@ index 0852e38..edd1c90 100644
  )
  
  const (
-@@ -68,7 +67,7 @@ func NewWith(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter,
- 		stream:        out,
- 		sampleRate:    sampleRate,
- 		channelCount:  channelCount,
--		serial:        util.RandUint32(),
-+		serial:        RandUint32(),
- 		checksumTable: generateChecksumTable(),
+@@ -42,6 +42,16 @@
+ 	previousGranulePosition uint64
+ 	previousTimestamp       uint32
+ 	lastPayloadSize         int
++
++	// 最後に書き込みに成功したページの値
++	//
++	// Close で EOS のページを作り直すときに使う。createPage が作った値ではなく、
++	// 実際に書き込みに成功したページの値を覚えておく。
++	// 書き込みに失敗したページを対象にすると、ファイルにあるページと違う値で上書きしてしまう。
++	lastPageIndex   uint32
++	lastGranulePos  uint64
++	lastHeaderType  uint8
++	lastPageWritten bool
+ }
  
- 		// Timestamp and Granule MUST start from 1
-@@ -83,6 +82,31 @@ func NewWith(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter,
+ // New builds a new OGG Opus writer
+@@ -58,6 +68,31 @@
  	return writer, nil
  }
  
@@ -57,6 +66,142 @@ index 0852e38..edd1c90 100644
 +	return i.writeHeaders()
 +}
 +
- /*
-     ref: https://tools.ietf.org/html/rfc7845.html
-     https://git.xiph.org/?p=opus-tools.git;a=blob;f=src/opus_header.c#l219
+ // NewWith initialize a new OGG Opus writer with an io.Writer output
+ func NewWith(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter, error) {
+ 	if out == nil {
+@@ -68,7 +103,7 @@
+ 		stream:        out,
+ 		sampleRate:    sampleRate,
+ 		channelCount:  channelCount,
+-		serial:        util.RandUint32(),
++		serial:        RandUint32(),
+ 		checksumTable: generateChecksumTable(),
+ 
+ 		// Timestamp and Granule MUST start from 1
+@@ -120,8 +155,13 @@
+ 
+ 	// Reference: https://tools.ietf.org/html/rfc7845.html#page-6
+ 	// RFC specifies that the ID Header page should have a granule position of 0 and a Header Type set to 2 (StartOfStream)
++	// 書き込みに成功したページの値を記録する
++	//
++	// 書き込みに失敗したページは、ファイルに残っているページと値が一致しない場合がある
++	i.recordPage(i.pageIndex, 0, pageHeaderTypeBeginningOfStream)
+ 	data := i.createPage(oggIDHeader, pageHeaderTypeBeginningOfStream, 0, i.pageIndex)
+ 	if err := i.writeToStream(data); err != nil {
++		i.clearPage()
+ 		return err
+ 	}
+ 	i.pageIndex++
+@@ -134,8 +174,10 @@
+ 	binary.LittleEndian.PutUint32(oggCommentHeader[17:], 0) // User Comment List Length
+ 
+ 	// RFC specifies that the page where the CommentHeader completes should have a granule position of 0
++	i.recordPage(i.pageIndex, 0, pageHeaderTypeContinuationOfStream)
+ 	data = i.createPage(oggCommentHeader, pageHeaderTypeContinuationOfStream, 0, i.pageIndex)
+ 	if err := i.writeToStream(data); err != nil {
++		i.clearPage()
+ 		return err
+ 	}
+ 	i.pageIndex++
+@@ -147,6 +189,25 @@
+ 	pageHeaderSize = 27
+ )
+ 
++// recordPage は、これから書き込むページの値を記録する
++//
++// 書き込みに成功した場合だけ、この値が最後のページの値として残る。
++// 書き込みに失敗した場合は clearPage で取り消す。
++func (i *OggWriter) recordPage(pageIndex uint32, granulePos uint64, headerType uint8) {
++	i.lastPageIndex = pageIndex
++	i.lastGranulePos = granulePos
++	i.lastHeaderType = headerType
++	i.lastPageWritten = true
++}
++
++// clearPage は、ページの書き込みに失敗したことを記録する
++//
++// ファイルに残っているページと、記録したページの値が一致しない場合があるため、
++// Close で EOS のページを書き直す対象から外す。
++func (i *OggWriter) clearPage() {
++	i.lastPageWritten = false
++}
++
+ func (i *OggWriter) createPage(payload []uint8, headerType uint8, granulePos uint64, pageIndex uint32) []byte {
+ 	i.lastPayloadSize = len(payload)
+ 	nSegments := (len(payload) / 255) + 1 // A segment can be at most 255 bytes long.
+@@ -205,9 +266,14 @@
+ 	}
+ 	i.previousTimestamp = packet.Timestamp
+ 
++	i.recordPage(i.pageIndex, i.previousGranulePosition, pageHeaderTypeContinuationOfStream)
+ 	data := i.createPage(payload, pageHeaderTypeContinuationOfStream, i.previousGranulePosition, i.pageIndex)
++	if err := i.writeToStream(data); err != nil {
++		i.clearPage()
++		return err
++	}
+ 	i.pageIndex++
+-	return i.writeToStream(data)
++	return nil
+ }
+ 
+ // Close stops the recording
+@@ -227,19 +293,54 @@
+ 		return nil
+ 	}
+ 
+-	// Seek back one page, we need to update the header and generate new CRC
+-	pageOffset, err := i.fd.Seek(-1*int64(i.lastPayloadSize+pageHeaderSize+1), 2)
++	// 書き込みに成功したページがない場合は、書き直すページが存在しない
++	//
++	// 音声を 1 つも受信せずに終わった場合や、最初のページの書き込みに失敗した場合である。
++	// シークや読み出しを行わず、ファイルを閉じる。
++	// 存在しないページへシークすると失敗し、正常な終了がエラーになる。
++	if !i.lastPageWritten {
++		return i.fd.Close()
++	}
++
++	// Seek back the last written page, we need to update the header and generate new CRC
++	//
++	// ページは、ヘッダー (pageHeaderSize)、セグメントの表 (nSegments)、ペイロードで構成される
++	// セグメントは最大 255 バイトであり、createPage の nSegments と同じ式で求める
++	nSegments := int64(i.lastPayloadSize/255) + 1
++
++	size := int64(i.lastPayloadSize) + pageHeaderSize + nSegments
++	pageOffset, err := i.fd.Seek(-1*size, 2)
+ 	if err != nil {
++		// シークに失敗した場合も、ファイルは必ず閉じる
++		if cerr := i.fd.Close(); cerr != nil {
++			return fmt.Errorf("failed to seek: %w (close: %v)", err, cerr)
++		}
+ 		return err
+ 	}
+ 
+ 	payload := make([]byte, i.lastPayloadSize)
+-	if _, err := i.fd.ReadAt(payload, pageOffset+pageHeaderSize+1); err != nil {
++	if _, err := i.fd.ReadAt(payload, pageOffset+pageHeaderSize+nSegments); err != nil {
++		if cerr := i.fd.Close(); cerr != nil {
++			return fmt.Errorf("failed to read the last page: %w (close: %v)", err, cerr)
++		}
+ 		return err
+ 	}
+ 
+-	data := i.createPage(payload, pageHeaderTypeEndOfStream, i.previousGranulePosition, i.pageIndex-1)
+-	if err := i.writeToStream(data); err != nil {
++	// 最後に書き込みに成功したページの値で作り直し、EOS を足す
++	//
++	// ページの値は、ファイルに書かれているページの値と一致させる必要がある。
++	// ヘッダーの種別に EOS を足すため、BOS のページは BOS を残す。
++	headerType := i.lastHeaderType | pageHeaderTypeEndOfStream
++	data := i.createPage(payload, headerType, i.lastGranulePos, i.lastPageIndex)
++
++	// EOS のページの書き直しはファイルにだけ行う
++	//
++	// writeToStream の書き込み先は、ファイルと pipe をまとめた io.MultiWriter である
++	// pipe は先に閉じられている場合があり、その場合は MultiWriter 全体でエラーになる
++	if _, err := i.fd.WriteAt(data, pageOffset); err != nil {
++		if cerr := i.fd.Close(); cerr != nil {
++			return fmt.Errorf("failed to write the end of stream page: %w (close: %v)", err, cerr)
++		}
+ 		return err
+ 	}
+ 
