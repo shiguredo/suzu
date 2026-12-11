@@ -408,73 +408,108 @@ func TestOggFileOutputWithoutAudioDoesNotLogError(t *testing.T) {
 	assert.Empty(t, errorEntries, "エラーのログ")
 }
 
-// writeFailureAfterForTest は、指定したバイト数を超える書き込みで失敗する writer
+// writeFailureAfterForTest は、ファイルへの書き込みには成功し、その後で失敗する writer
 //
-// io.MultiWriter の 2 つ目の writer (pipe) が閉じている場合を模擬するために使う。
+// io.MultiWriter の 2 つ目の writer (pipe) が閉じている場合を再現するために使う。
 // モックではなく、テストの確認に必要な最小限の実装である。
 //
 // io.MultiWriter は、1 つ目の writer への書き込みが成功した後に 2 つ目へ書き込む。
-// そのため 2 つ目が失敗すると、1 つ目のファイルにはページが残り、呼び出し元には
-// エラーが返る。この状態を再現する。
+// そのため 2 つ目が失敗すると、1 つ目のファイルにはページが揃い、呼び出し元には
+// エラーが返る。この状態では、書き込みに失敗したページがファイルに残っている。
 type writeFailureAfterForTest struct {
-	// limit は、書き込みを受け付けるバイト数の上限
-	// これを超える書き込みは、ファイルに書かずにエラーを返す
-	limit int
-	// written は、受け付けたバイト数
-	written int
-	// file は、受け付けた書き込みを転送する先
+	// failOn は、この回数目の書き込みで失敗する (1 から数える)
+	// それより前の書き込みは、ファイルへ成功する
+	failOn int
+	// calls は、Write が呼ばれた回数
+	calls int
+	// file は、書き込みを転送する先
 	file *os.File
 }
 
-// Write は、上限を超える場合はファイルに書かずにエラーを返す
+// Write は、failOn 回目の書き込みだけ、ファイルに書いた後にエラーを返す
 //
-// 1 バイトも書かずにエラーを返すのは、io.MultiWriter の 2 つ目の writer が
-// 書き込みを受け付けなかった場合と同じ状態にするためである。
+// ファイルへは書き込んでからエラーを返すため、呼び出し元が失敗したと判断したページが
+// ファイルには残る。io.MultiWriter の 2 つ目の writer が失敗した場合と同じ状態になる。
 func (w *writeFailureAfterForTest) Write(p []byte) (int, error) {
-	if w.written+len(p) > w.limit {
-		return 0, errors.New("テスト用の書き込みの失敗")
-	}
+	w.calls++
 	n, err := w.file.Write(p)
-	w.written += n
-	return n, err
+	if err != nil {
+		return n, err
+	}
+	if w.calls == w.failOn {
+		// ファイルには書いたが、2 つ目の writer が失敗したものとして扱う
+		return n, errors.New("テスト用の書き込みの失敗")
+	}
+	return n, nil
 }
 
-// TestOggWriterHeaderWriteFailureDoesNotOverwrite は、ヘッダーの書き込みが失敗したときに、
-// EOS のページでファイルにあるページを上書きしないことを確認する
+// TestOggWriterPageWriteFailureDoesNotOverwrite は、ページの書き込みがファイルに届いた後に
+// 失敗した場合に、EOS のページでファイルにあるページを上書きしないことを確認する
 //
-// writeHeaders は、書き込みに成功した後に pageIndex を増やす。書き込みに失敗すると
-// pageIndex は増えないため、Close が pageIndex から値を求めると、ファイルにあるページと
-// 違うページ番号や granule で上書きしてしまう。
-// 最後に書き込みに成功したページの値を使うことで、これを防いでいる。
-func TestOggWriterHeaderWriteFailureDoesNotOverwrite(t *testing.T) {
-	f, err := os.CreateTemp(t.TempDir(), "hdr-*.ogg")
-	require.NoError(t, err, "ファイルの作成")
-	name := f.Name()
+// この状態は、io.MultiWriter の 2 つ目の writer (pipe) が閉じている場合に起きる。
+// ファイルにはページが残るが、呼び出し元にはエラーが返る。
+//
+// 書き込みに失敗したページは、ファイルにあるページと値が一致しない場合がある。
+// そのため、最後に書き込みに成功したページの値を記録し、失敗した場合は記録を取り消している。
+// 取り消した場合、Close はシークも上書きもせずにファイルを閉じる。
+func TestOggWriterPageWriteFailureDoesNotOverwrite(t *testing.T) {
+	t.Run("ID ヘッダーのページの書き込みに失敗する", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "hdr-*.ogg")
+		require.NoError(t, err, "ファイルの作成")
+		name := f.Name()
 
-	// ID ヘッダーのページ (27 + 1 + 19 = 47 バイト) だけを書き込み、コメントヘッダーで失敗させる
-	w := &writeFailureAfterForTest{limit: 47, file: f}
-	o, err := NewWithoutHeader(w, 48000, 1)
-	require.NoError(t, err, "OggWriter の生成")
-	o.fd = f
+		// 1 回目の書き込み (ID ヘッダーのページ) はファイルに届いた後に失敗する
+		w := &writeFailureAfterForTest{failOn: 1, file: f}
+		o, err := NewWithoutHeader(w, 48000, 1)
+		require.NoError(t, err, "OggWriter の生成")
+		o.fd = f
 
-	// コメントヘッダーの書き込みが失敗する
-	require.Error(t, o.WriteHeaders(), "WriteHeaders")
+		require.Error(t, o.WriteHeaders(), "WriteHeaders")
 
-	// Close は、書き込みに成功したページがないため、シークせずにファイルを閉じる
-	require.NoError(t, o.Close(), "Close")
+		// 書き込みに成功したページがないため、シークせずにファイルを閉じる
+		require.NoError(t, o.Close(), "Close")
 
-	data, err := os.ReadFile(name)
-	require.NoError(t, err, "Ogg ファイルの読み込み")
+		data, err := os.ReadFile(name)
+		require.NoError(t, err, "Ogg ファイルの読み込み")
 
-	// ファイルの大きさが変わっていないことを確認する
-	// 上書きが起きていれば、ID ヘッダーのページが EOS のページで置き換わる
-	assert.Equal(t, 47, len(data), "ファイルの大きさ")
+		// ID ヘッダーのページはファイルに残っているが、EOS で上書きされない
+		// 上書きが起きると、ページの番号や granule がファイルの内容と食い違う
+		pages, err := parseOggPagesForCloseTest(data)
+		require.NoError(t, err, "Ogg ページの分割")
+		require.Len(t, pages, 1, "Ogg のページ")
 
-	pages, err := parseOggPagesForCloseTest(data)
-	require.NoError(t, err, "Ogg ページの分割")
-	require.Len(t, pages, 1, "Ogg のページ")
+		assert.Equal(t, uint8(pageHeaderTypeBeginningOfStream), pages[0].HeaderType, "ページのヘッダーの種別")
+		assert.Equal(t, "OpusHead", string(pages[0].Payload[:8]), "ID ヘッダー")
+	})
 
-	// ID ヘッダーのページが、BOS のまま残っていることを確認する
-	assert.Equal(t, uint8(pageHeaderTypeBeginningOfStream), pages[0].HeaderType, "ページのヘッダーの種別")
-	assert.Equal(t, "OpusHead", string(pages[0].Payload[:8]), "ID ヘッダー")
+	t.Run("コメントヘッダーのページの書き込みに失敗する", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "hdr-*.ogg")
+		require.NoError(t, err, "ファイルの作成")
+		name := f.Name()
+
+		// 2 回目の書き込み (コメントヘッダーのページ) はファイルに届いた後に失敗する
+		w := &writeFailureAfterForTest{failOn: 2, file: f}
+		o, err := NewWithoutHeader(w, 48000, 1)
+		require.NoError(t, err, "OggWriter の生成")
+		o.fd = f
+
+		require.Error(t, o.WriteHeaders(), "WriteHeaders")
+
+		require.NoError(t, o.Close(), "Close")
+
+		data, err := os.ReadFile(name)
+		require.NoError(t, err, "Ogg ファイルの読み込み")
+
+		pages, err := parseOggPagesForCloseTest(data)
+		require.NoError(t, err, "Ogg ページの分割")
+		require.Len(t, pages, 2, "Ogg のページ")
+
+		// ID ヘッダーは BOS のまま、コメントヘッダーは EOS になっていない
+		assert.Equal(t, uint8(pageHeaderTypeBeginningOfStream), pages[0].HeaderType, "ID ヘッダーのページの種別")
+		assert.Zero(t, pages[1].HeaderType&pageHeaderTypeEndOfStream, "コメントヘッダーのページの EOS")
+
+		// 上書きが起きていれば、コメントヘッダーのページが EOS のページで置き換わり、
+		// ページの数やペイロードが変わる
+		assert.Equal(t, "OpusTags", string(pages[1].Payload[:8]), "コメントヘッダー")
+	})
 }
