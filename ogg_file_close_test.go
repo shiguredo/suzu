@@ -148,6 +148,7 @@ func TestOggFileOutputClosesFileDescriptor(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	opusCh := make(chan opus)
 
 	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
@@ -168,7 +169,6 @@ func TestOggFileOutputClosesFileDescriptor(t *testing.T) {
 
 	// 音声の channel を閉じ、opus2ogg の goroutine を終わらせる
 	close(opusCh)
-	cancel()
 
 	path := oggFilePathForCloseTest(t, oggDir, header)
 
@@ -205,6 +205,7 @@ func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	opusCh := make(chan opus)
 
 	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
@@ -231,7 +232,6 @@ func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
 	opusCh <- opus{Payload: payload}
 
 	close(opusCh)
-	cancel()
 
 	path := oggFilePathForCloseTest(t, oggDir, header)
 
@@ -257,6 +257,8 @@ func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
+	data0, _ := os.ReadFile(path)
+	t.Logf("PROBE_LEN=%d", len(data0))
 	require.NotEmpty(t, pages, "EOS のページが書かれた Ogg のページ")
 
 	last := pages[len(pages)-1]
@@ -351,4 +353,67 @@ func TestOggFileOutputWithoutAudioDoesNotLogError(t *testing.T) {
 		}
 	}
 	assert.Empty(t, errorEntries, "エラーのログ")
+}
+
+// writeFailureAfterForTest は、指定したバイト数を超える書き込みで失敗する writer
+//
+// io.MultiWriter の 2 つ目の writer (pipe) が閉じている場合を模擬するために使う。
+// モックではなく、テストの確認に必要な最小限の実装である。
+type writeFailureAfterForTest struct {
+	// limit は、書き込みを受け付けるバイト数の上限
+	limit int
+	// written は、受け付けたバイト数
+	written int
+	// file は、受け付けた書き込みを転送する先
+	file *os.File
+}
+
+// Write は、上限を超える場合はファイルに書かずにエラーを返す
+func (w *writeFailureAfterForTest) Write(p []byte) (int, error) {
+	if w.written+len(p) > w.limit {
+		return 0, errors.New("テスト用の書き込みの失敗")
+	}
+	n, err := w.file.Write(p)
+	w.written += n
+	return n, err
+}
+
+// TestOggWriterHeaderWriteFailureDoesNotOverwrite は、ヘッダーの書き込みが失敗したときに、
+// EOS のページでファイルにあるページを上書きしないことを確認する
+//
+// writeHeaders は、書き込みに成功した後に pageIndex を増やす。書き込みに失敗すると
+// pageIndex は増えないため、Close が pageIndex から値を求めると、ファイルにあるページと
+// 違うページ番号や granule で上書きしてしまう。
+// 最後に書き込みに成功したページの値を使うことで、これを防いでいる。
+func TestOggWriterHeaderWriteFailureDoesNotOverwrite(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "hdr-*.ogg")
+	require.NoError(t, err, "ファイルの作成")
+	name := f.Name()
+
+	// ID ヘッダーのページ (27 + 1 + 19 = 47 バイト) だけを書き込み、コメントヘッダーで失敗させる
+	w := &writeFailureAfterForTest{limit: 47, file: f}
+	o, err := NewWithoutHeader(w, 48000, 1)
+	require.NoError(t, err, "OggWriter の生成")
+	o.fd = f
+
+	// コメントヘッダーの書き込みが失敗する
+	require.Error(t, o.WriteHeaders(), "WriteHeaders")
+
+	// Close は、書き込みに成功したページがないため、シークせずにファイルを閉じる
+	require.NoError(t, o.Close(), "Close")
+
+	data, err := os.ReadFile(name)
+	require.NoError(t, err, "Ogg ファイルの読み込み")
+
+	// ファイルの大きさが変わっていないことを確認する
+	// 上書きが起きていれば、ID ヘッダーのページが EOS のページで置き換わる
+	assert.Equal(t, 47, len(data), "ファイルの大きさ")
+
+	pages, err := parseOggPagesForCloseTest(data)
+	require.NoError(t, err, "Ogg ページの分割")
+	require.Len(t, pages, 1, "Ogg のページ")
+
+	// ID ヘッダーのページが、BOS のまま残っていることを確認する
+	assert.Equal(t, uint8(pageHeaderTypeBeginningOfStream), pages[0].HeaderType, "ページのヘッダーの種別")
+	assert.Equal(t, "OpusHead", string(pages[0].Payload[:8]), "ID ヘッダー")
 }
