@@ -30,10 +30,10 @@
 +	// Close で EOS のページを作り直すときに使う。createPage が作った値ではなく、
 +	// 実際に書き込みに成功したページの値を覚えておく。
 +	// 書き込みに失敗したページを対象にすると、ファイルにあるページと違う値で上書きしてしまう。
-+	lastPageIndex     uint32
-+	lastGranulePos    uint64
-+	lastHeaderType    uint8
-+	lastPageWritten   bool
++	lastPageIndex   uint32
++	lastGranulePos  uint64
++	lastHeaderType  uint8
++	lastPageWritten bool
  }
  
  // New builds a new OGG Opus writer
@@ -171,7 +171,7 @@
  	if err != nil {
 +		// シークに失敗した場合も、ファイルは必ず閉じる
 +		if cerr := i.fd.Close(); cerr != nil {
-+			return fmt.Errorf("シークに失敗し、ファイルの Close にも失敗した: %w (Close: %v)", err, cerr)
++			return fmt.Errorf("failed to seek: %w (close: %v)", err, cerr)
 +		}
  		return err
  	}
@@ -180,7 +180,7 @@
 -	if _, err := i.fd.ReadAt(payload, pageOffset+pageHeaderSize+1); err != nil {
 +	if _, err := i.fd.ReadAt(payload, pageOffset+pageHeaderSize+nSegments); err != nil {
 +		if cerr := i.fd.Close(); cerr != nil {
-+			return fmt.Errorf("読み出しに失敗し、ファイルの Close にも失敗した: %w (Close: %v)", err, cerr)
++			return fmt.Errorf("failed to read the last page: %w (close: %v)", err, cerr)
 +		}
  		return err
  	}
@@ -200,7 +200,7 @@
 +	// pipe は先に閉じられている場合があり、その場合は MultiWriter 全体でエラーになる
 +	if _, err := i.fd.WriteAt(data, pageOffset); err != nil {
 +		if cerr := i.fd.Close(); cerr != nil {
-+			return fmt.Errorf("EOS のページの書き込みに失敗し、ファイルの Close にも失敗した: %w (Close: %v)", err, cerr)
++			return fmt.Errorf("failed to write the end of stream page: %w (close: %v)", err, cerr)
 +		}
  		return err
  	}
