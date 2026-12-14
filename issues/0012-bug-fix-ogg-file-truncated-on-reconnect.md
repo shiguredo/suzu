@@ -1,7 +1,7 @@
 # 外部サービスに再接続すると保存中の Ogg ファイルが切り詰められる
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-14
 - Branch: feature/fix-ogg-file-truncated-on-reconnect
 - Deps-Open: 0041, 0042
 - Deps-Closed: 0004, 0005, 0021, 0060
@@ -104,3 +104,34 @@
 - `issues/0021-bug-fix-ogg-file-descriptor-leak.md` の `OggWriter.Close` の変更は、この issue では行わない。`0021` は完了済み (`Deps-Closed` に含む) で、この issue はその変更を前提にする。
 - `issues/0060-bug-fix-detect-client-disconnect-while-connecting.md` (完了済み) の変更後の `createSpeechHandler` に対して実装する。
 - `issues/0041-refactor-create-speech-handler.md` と `issues/0042-refactor-service-handler-interface.md` は、この issue が変更する `createSpeechHandler` と `serviceHandlerInterface` をさらに変更する。どちらを先に完了させるかは決まっていないため、着手時にどちらかを決める。この issue を先に完了させる場合は、`0041` と `0042` の設計方針をこの issue の変更に合わせて更新する。
+
+## 解決方法
+
+- `handler.go`
+  - `createSpeechHandler` は、リクエストの中で Ogg ファイルを 1 回だけ開く。`oggFilePath` によるファイル名の検証は開くかどうかによらず行い、`enable_ogg_file_output` が有効で、かつ音声を Ogg に変換するサービス (`aws`、`awsv2`、`gcp`) のときだけ `openOggFile` で開く。試行のループの外で開いたファイルを、リトライしても開き直さずに使い続ける。
+  - `openOggFile` は、`os.Create` ではなく `os.OpenFile` に `os.O_RDWR` と `os.O_CREATE` を指定して開き、`Seek(0, io.SeekEnd)` で末尾へ移動する。`O_APPEND` は付けない。`O_RDWR` にするのは、EOS のページの書き直しで `ReadAt` を使うためである。
+  - ファイルを閉じるのは `createSpeechHandler` の defer の 1 箇所だけとする。
+  - `opus2ogg` は、受け取ったファイルを書くだけで、開き直しも閉じもしない。
+  - `isOggFileOutputTarget` を追加し、`test` と `dump` では `enable_ogg_file_output` が有効でもファイルを開かない (空のファイルを残さない)。
+- `patch/oggwriter.go.patch` (`OggWriter` の生成元に当たる `_third_party/pion/oggwriter.go` のパッチ)
+  - `OggWriter` に `lastPage func() error` を追加した。設定されている場合、`Close` は EOS のページの書き直しをこの関数に任せ、ファイルを閉じない。
+  - この追加が必要な理由は、1 つの `*os.File` を試行ごとの `OggWriter` に渡すと、試行の終了時に `OggWriter.Close` がファイルを閉じてしまい、2 回目以降の試行が同じファイルに書けなくなるためである。この issue は当初 `OggWriter.Close` を変更しない方針だったが、`createSpeechHandler` で開いたファイルを使い続ける以上、前提が成立しないことが実測で分かったため、書き直しの処理だけを分離する最小限の変更を行った。
+  - `createEndOfStreamPage` を追加し、共有されたファイルのためのページ生成を、`OggWriter` の状態に依存せずに行えるようにした。
+- `handler.go` の EOS 書き直し
+  - 最後に書き込みに成功したページの値 (`oggPage`) を試行ごとに記録し、`writeEndOfStreamPage` で `WriteAt` により EOS を立てて書き直す。書き直す前に、記録した位置のページが記録したページと一致することを確認し、一致しない場合はページを壊さずにエラーにする。
+  - 書き直した後は書き込みの位置をページの末尾へ戻し、次の試行が続きのページを書けるようにする。
+- `opus2ogg` と `Handle`
+  - `opus2ogg` は `release` を返す。`release` は pipe の書き手を閉じ、音声を書き込む goroutine が EOS の書き直しまで終わるのを待つ。`release` を待たずに次の試行が書き始めると、同じファイルに書きかけのページが残る。
+  - `AmazonTranscribeV2Handler.Handle` と `SpeechToTextHandler.Handle` は、戻る前に `release` を呼ぶ。これにより、次の試行が始まる前にファイルの末尾が確定する。
+  - `serviceHandlerInterface` の `Handle` に `*os.File` の引数を追加し、4 つの実装と `ConnectErrorTestHandler` を合わせた。
+- テスト
+  - `TestOggFileOutputKeepsAudioOnRetry` (`ogg_file_close_test.go`) を追加した。同じファイルを開いたまま `opus2ogg` を 2 回呼び、1 回目は切断として中断し、2 回目の音声が保存されることと、試行の後にファイルのディスクリプタが開いたままであることを確認する。
+  - `TestOggFileOutputAppendsToExistingFile` を追加し、既存のファイルを切り詰めずに末尾から書くことを確認する。
+  - `TestServerOggFileOutputForServices` (`server_test.go`) を追加し、`test` と `dump` ではファイルを作らず、`aws`、`awsv2`、`gcp` では作ることを確認する。
+  - `TestOggFileWriting` の `invalid file name`、`no permission`、`directory does not exist` は、`oggFilePath` と `openOggFile` を直接呼ぶ形に移した。
+  - `TestOggFileWriting` の `disable_ogg_file_output` は、`opus2ogg` がファイルを開かなくなったため確認する内容が無くなり、`TestServerOggFileOutputForServices` と重複するため削除した。
+  - `TestOggFileOutputClosesFileDescriptor` と `TestOggFileOutputWithoutAudioDoesNotLogError` は、`createSpeechHandler` と `opus2ogg` の新しい形に合わせて書き直した。
+- 確認したこと
+  - `go test -race` がすべて通る。
+  - `OggWriter` にファイルを渡す退行を入れると `TestOggFileOutputKeepsAudioOnRetry` が失敗する。
+  - `release` が書き込みの goroutine を待たない退行を入れると同テストが失敗する。
