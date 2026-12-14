@@ -9,7 +9,14 @@
 
 ## 目的
 
-`enable_ogg_file_output` で音声を保存しているセッションで外部サービスに再接続しても、それまでに保存した音声が失われないようにする。
+`enable_ogg_file_output` で音声を保存しているセッションで、次のどちらが起きても、それまでに保存した音声が失われないようにする。
+
+- リトライ: 同じリクエストの中で、外部サービスに接続し直して `Handle` が呼び直される。
+- 接続し直し: `sora-session-id` と `sora-connection-id` が同じまま、クライアントが新しいリクエストを送る。
+
+どちらも保存先のファイル名が `<sora-session-id>-<sora-connection-id>.ogg` で同じになるため、`os.Create` による切り詰めをなくせば同じ対応で解決できる。
+
+この機能は、問題が起きたときの音声の共有やデータの解析に使うデバッグ用の機能である。音声を出力しながら運用を続けることは想定しないため、同じファイルが長期間育ち続けることは考慮しない。
 
 ## 現状
 
@@ -28,12 +35,18 @@
 1. `enable_ogg_file_output = true`、`ogg_dir` に任意のディレクトリ、`max_retry` を 1 以上に設定し、`-service aws`、`awsv2`、または `gcp` で起動する。
 2. 音声を送信し、外部サービスに接続して Ogg ファイルに音声が書き込まれることを確認する。
 3. 外部サービスから切断されて再接続する (`ErrServerDisconnected` が発生する) と、`opus2ogg` が同じファイルを `os.Create` で開き直し、それまでの音声が消える。
+4. 同じ `sora-session-id` と `sora-connection-id` で、新しいリクエストを送る場合も同じことが起きる。
 
 ## 設計方針
 
 ### 方針の要約
 
-再接続 (試行のやり直し) を、Ogg ファイルの開き直しから切り離す。Ogg ファイルはリクエストごとに 1 回だけ開き、試行をまたいで書き続ける。試行ごとに開き直さないため、`os.Create` による切り詰めが起きない。
+保存先のファイルを切り詰めない。既存のファイルがある場合は末尾に追記し、ファイルがない場合だけ新しく作る。
+
+- リトライ: ファイルをリクエストごとに 1 回だけ開き、試行をまたいで書き続ける。
+- 接続し直し: 前のリクエストが残したファイルに追記する。
+
+`os.Create` は既存のファイルを長さ 0 に切り詰めるため使わない。`os.OpenFile` に `os.O_CREATE` と `os.O_WRONLY` を指定し、開いた後に `Seek(0, io.SeekEnd)` で末尾へ移動する。`O_APPEND` は付けない (`OggWriter` が EOS のページを `WriteAt` で書き直すため)。
 
 ### 前提の補正
 
@@ -45,8 +58,9 @@
 ### 変更内容
 
 - 変更対象は `handler.go` の `createSpeechHandler`、`opus2ogg`、`service_handler.go` の `serviceHandlerInterface` とする。
-- `createSpeechHandler` は、`EnableOggFileOutput` が有効なときに、`newOpusChannel` の直後に Ogg ファイルを `os.Create` で 1 回だけ開く。試行のループの外で開くため、試行がやり直されても開き直さない。
-  - リクエストの最初のオープンでは、既存の動作と同じく切り詰めてよい。試行をまたいで開き直さないため、再接続で切り詰められることはない。
+- `createSpeechHandler` は、`EnableOggFileOutput` が有効なときに、`newOpusChannel` の直後に Ogg ファイルを 1 回だけ開く。試行のループの外で開くため、試行がやり直されても開き直さない。
+  - 既存のファイルがある場合は切り詰めず、末尾に追記する。接続し直しで同じファイル名になった場合も、それまでの音声が残る。
+  - 既存のファイルが途中で切れている場合 (前回のプロセスがクラッシュした場合など) は、そのまま追記する。壊れたファイルの検出と修復は、この issue の範囲外とする。
   - ファイル名の組み立てと検証は、既存の `oggFilePath` を `createSpeechHandler` から呼ぶ。検証の失敗は、現行と同じくアダプターが 500 と `{"message":"Internal Server Error"}` を返す。`0005-bug-fix-ogg-file-path-traversal.md` は closed で、この検証が入っている。
   - 開いたファイルは、`createSpeechHandler` の defer でリクエストの終了時に 1 回だけ閉じる。`createSpeechHandler` の defer は後から登録したものが先に実行されるため、ファイルを閉じる defer は、ボディの読み込みを待つ defer との順序を決めて登録する。
 - `serviceHandlerInterface` の `Handle` に、開いたファイル (`*os.File` または `nil`) を受け取る引数を追加する。`newServiceHandlerFunc` のシグネチャは変えず、`Config` にもファイルを入れない。
@@ -64,11 +78,13 @@
 ## 完了条件
 
 - 再接続の前後の音声が、同じ Ogg ファイルに失われずに保存される。1 つのファイルに chained Ogg (試行ごとの `OpusHead` / `OpusTags` を持つ Ogg ストリームが並ぶ) として両方の試行の音声のページが残る。
-- `createSpeechHandler` は、リクエストの中で Ogg ファイルを 1 回だけ `os.Create` する。試行がやり直されても `os.Create` を呼ばない。
+- `createSpeechHandler` は、リクエストの中で Ogg ファイルを 1 回だけ開く。試行がやり直されても開き直さない。
+- 接続し直しで同じファイル名になった場合も、既存の内容が残る。`os.Create` を使わず、既存のファイルがあれば末尾に追記する。
 - `createSpeechHandler` が作ったファイルは、リクエストの終了後に閉じられる。閉じる処理は `createSpeechHandler` の defer の 1 箇所だけで、`opus2ogg` はファイルを閉じない (設計上の制約。二重に閉じないこと)。
 - `test` と `dump` では、`EnableOggFileOutput` が有効でも `ogg_dir` に Ogg ファイルが作られない。
 - 上記を確認するテストがある。テストは次を含む。
   - `opus2ogg` に同じ `*os.File` を渡して 2 回続けて呼び、書き込んだ後にファイルを読み直すと、前の呼び出しの音声のページと後の呼び出しの音声のページがどちらも残っている。`TestOggFileWriting` と同じ形で `opus2ogg` を直接呼ぶ。
+  - 同じファイル名で 2 回 `createSpeechHandler` を通し、2 回目の後も 1 回目の音声が残っていることを確認する (接続し直しの再現)。外部サービスは接続しないため、`/speech` に空のボディを送るなど、ファイルを開いて閉じるだけの経路で確認する。
   - `handler_test.go` の `TestOggFileWriting` の `success` にある「`OpusHead` と `OpusTags` が 1 つだけ」の確認は、`opus2ogg` を 1 回だけ呼ぶテストなので従来どおり通る。2 回呼ぶテストでは、`OpusHead` が 2 つになることを許す。
   - `createSpeechHandler` を通すテストで、`-service test` では `ogg_dir` にファイルが作られないことと、`-service aws` ではファイルが作られることを確認する (`server_test.go` の `TestServerOggFileOutput` と同型)。
   - `createSpeechHandler` の 2 回目の試行でも Ogg ファイルを開き直さないことを、試行ループの構造 (ファイルを開くのはループの外) と、`opus2ogg` に同じ `*os.File` を渡す上のテストで確認する。外部サービスを経由して `ErrServerDisconnected` を起こすテストは書かない (決まった方法がないため)。
