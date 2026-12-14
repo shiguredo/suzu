@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"golang.org/x/exp/slices"
@@ -16,7 +17,20 @@ var (
 )
 
 type serviceHandlerInterface interface {
-	Handle(context.Context, chan opus, soraHeader) (*io.PipeReader, error)
+	// Handle は外部サービスに接続して音声を送る
+	//
+	// oggFile は、createSpeechHandler が開いた音声の保存先の Ogg ファイルであり、
+	// 保存しない場合は nil になる。
+	//
+	// 実装は、このファイルを開き直したり閉じたりしない。ファイルを閉じるのは
+	// createSpeechHandler の defer だけである。音声を Ogg に変換する場合は opus2ogg に
+	// このファイルを渡す。音声を Ogg に変換しないサービス (test, dump) は、渡されても
+	// 使わなくてよい。
+	//
+	// opus2ogg は、試行をまたいで同じファイルに書き続けられるよう、OggWriter にはファイルを
+	// 渡さない。戻り値の release を、この試行の書き込みの goroutine が終わるまで待ってから
+	// Handle を戻すこと。次の試行が始まる前に、最後のページの書き直しを終える必要がある。
+	Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, error)
 	UpdateRetryCount() int
 	GetRetryCount() int
 	ResetRetryCount() int

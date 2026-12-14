@@ -632,11 +632,12 @@ func TestOggFileWriting(t *testing.T) {
 			SoraConnectionID: "1X0Z8JXZAD5A93X68M2S9NTC4G",
 		}
 
-		reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+		reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, nil, header)
 		if !assert.NoError(t, err) {
 			return
 		}
 		defer reader.Close()
+		defer release()
 
 		data, err := io.ReadAll(reader)
 		if !assert.NoError(t, err) {
@@ -683,11 +684,12 @@ func TestOggFileWriting(t *testing.T) {
 			SoraConnectionID: "1X0Z8JXZAD5A93X68M2S9NTC4G",
 		}
 
-		reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+		reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, nil, header)
 		if !assert.NoError(t, err) {
 			return
 		}
 		defer reader.Close()
+		defer release()
 
 		data, err := io.ReadAll(reader)
 		if !assert.NoError(t, err) {
@@ -743,11 +745,23 @@ func TestOggFileWriting(t *testing.T) {
 		channelCount := uint16(1)
 
 		ctx := context.Background()
-		reader, err := opus2ogg(ctx, opusCh, sampleRate, channelCount, c, header)
+		// ファイルを開くのは createSpeechHandler の役割のため、テストでは opus2ogg に直接開いたファイルを渡す
+		filePath, err := oggFilePath(c.OggDir, header)
+		if !assert.NoError(t, err) {
+			return
+		}
+		f, err := openOggFile(filePath)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer f.Close()
+
+		reader, release, err := opus2ogg(ctx, opusCh, sampleRate, channelCount, f, header)
 		if assert.NoError(t, err) {
 			assert.NotNil(t, reader)
 		}
 		defer reader.Close()
+		defer release()
 
 		// Ogg データは送信しないため、ここでは音声データの受信をシミュレートする
 		go func() {
@@ -767,22 +781,20 @@ func TestOggFileWriting(t *testing.T) {
 		// ファイルへの書き込み待ち
 		time.Sleep(100 * time.Millisecond)
 
-		filename := fmt.Sprintf("%s-%s.ogg", header.SoraSessionID, header.SoraConnectionID)
-		filePath := filepath.Join(oggDir, filename)
 		_, err = os.Stat(filePath)
 		assert.NoError(t, err)
 
 		// Ogg ファイルのヘッダーを確認
-		f, err := os.Open(filePath)
+		written, err := os.Open(filePath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer f.Close()
+		defer written.Close()
 
 		var data []byte
 		for {
 			buf := make([]byte, 1024)
-			n, err := f.Read(buf)
+			n, err := written.Read(buf)
 			if err != nil && err != io.EOF {
 				t.Fatal(err)
 			}
@@ -834,19 +846,13 @@ func TestOggFileWriting(t *testing.T) {
 					SoraConnectionID: tc.connectionID,
 				}
 
-				opusCh := make(chan opus)
-
-				// 検証に失敗すると opus2ogg は io.Pipe を開いたままエラーを返すため、
-				// closeOnDone が io.Pipe を閉じるよう、ctx を終了させてからテストを終える
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-
-				reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+				// ファイル名の検証は、ファイルを開く前に行う
+				fileName, err := oggFilePath(c.OggDir, header)
 				if !assert.ErrorIs(t, err, errInvalidOggFileName) {
 					return
 				}
-				// ファイルを作らないため、読み手も返さない
-				assert.Nil(t, reader)
+				// ファイルを作らないため、パスも返さない
+				assert.Empty(t, fileName)
 
 				// ogg_dir にファイルが作成されていないこと
 				entries, err := os.ReadDir(oggDir)
@@ -875,28 +881,14 @@ func TestOggFileWriting(t *testing.T) {
 		}
 		defer os.RemoveAll(oggDir)
 
-		c := Config{
-			EnableOggFileOutput: false,
-			OggDir:              oggDir,
-		}
-
+		// ファイルの出力が無効の場合は、ファイルを作らない
+		//
+		// この設定は、ファイルを開くかどうかの判断で使う
 		header := soraHeader{
 			SoraChannelID:    "ogg-test",
 			SoraSessionID:    "C2TFB1QBDS4WD5SX317SWMJ6FM",
 			SoraConnectionID: "1X0Z8JXZAD5A93X68M2S9NTC4G",
 		}
-
-		opusCh := make(chan opus)
-		defer close(opusCh)
-
-		sampleRate := uint32(48000)
-		channelCount := uint16(1)
-
-		ctx := context.Background()
-		reader, err := opus2ogg(ctx, opusCh, sampleRate, channelCount, c, header)
-		assert.NoError(t, err)
-		assert.NotNil(t, reader)
-		defer reader.Close()
 
 		filename := fmt.Sprintf("%s-%s.ogg", header.SoraSessionID, header.SoraConnectionID)
 		filePath := filepath.Join(oggDir, filename)
@@ -932,16 +924,13 @@ func TestOggFileWriting(t *testing.T) {
 			SoraConnectionID: "1X0Z8JXZAD5A93X68M2S9NTC4G",
 		}
 
-		opusCh := make(chan opus)
-		defer close(opusCh)
-
-		sampleRate := uint32(48000)
-		channelCount := uint16(1)
-
-		ctx := context.Background()
-		reader, err := opus2ogg(ctx, opusCh, sampleRate, channelCount, c, header)
+		filePath, err := oggFilePath(c.OggDir, header)
+		if !assert.NoError(t, err) {
+			return
+		}
+		f, err := openOggFile(filePath)
 		assert.ErrorIs(t, err, os.ErrPermission)
-		assert.Nil(t, reader)
+		assert.Nil(t, f)
 	})
 
 	t.Run("directory does not exist", func(t *testing.T) {
@@ -963,16 +952,13 @@ func TestOggFileWriting(t *testing.T) {
 			SoraConnectionID: "1X0Z8JXZAD5A93X68M2S9NTC4G",
 		}
 
-		opusCh := make(chan opus)
-		defer close(opusCh)
-
-		sampleRate := uint32(48000)
-		channelCount := uint16(1)
-
-		ctx := context.Background()
-		reader, err := opus2ogg(ctx, opusCh, sampleRate, channelCount, c, header)
+		filePath, err := oggFilePath(c.OggDir, header)
+		if !assert.NoError(t, err) {
+			return
+		}
+		f, err := openOggFile(filePath)
 		assert.ErrorIs(t, err, os.ErrNotExist)
-		assert.Nil(t, reader)
+		assert.Nil(t, f)
 	})
 }
 
@@ -1073,9 +1059,6 @@ func TestNewOpusChannelReadErrorNotifies(t *testing.T) {
 // opus2ogg の goroutine が終了することを確認する
 // このテストは opus2ogg の戻り値の oggReader を持っているため、読み続ける goroutine を置ける
 func TestOpus2OggContextCancelEndsGoroutine(t *testing.T) {
-	c := Config{
-		EnableOggFileOutput: false,
-	}
 	header := soraHeader{
 		SoraChannelID:    "ctx-cancel-test",
 		SoraSessionID:    "C2TFB1QBDS4WD5SX317SWMJ6FM",
@@ -1087,7 +1070,7 @@ func TestOpus2OggContextCancelEndsGoroutine(t *testing.T) {
 	// テストの途中で cancel するが、途中で return する経路のため defer でも呼ぶ
 	defer cancel()
 
-	reader, err := opus2ogg(ctx, opusCh, 48000, 1, c, header)
+	reader, _, err := opus2ogg(ctx, opusCh, 48000, 1, nil, header)
 	if !assert.NoError(t, err) {
 		return
 	}

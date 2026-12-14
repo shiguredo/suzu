@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 
 	zlog "github.com/rs/zerolog/log"
@@ -78,7 +79,10 @@ func (h *TestHandler) IsRetryTarget(any) bool {
 	return false
 }
 
-func (h *TestHandler) Handle(ctx context.Context, opusCh chan opus, header soraHeader) (*io.PipeReader, error) {
+// Handle は受信した音声をそのまま結果として返す
+//
+// test は音声を Ogg に変換しないため、Ogg ファイルの保存先は使わない。
+func (h *TestHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, _ soraHeader) (*io.PipeReader, error) {
 	r, w := io.Pipe()
 
 	reader := opusChannelToIOReadCloser(ctx, opusCh)

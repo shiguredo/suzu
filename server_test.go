@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -545,6 +546,73 @@ func TestServerOggFileOutput(t *testing.T) {
 		names = append(names, entry.Name())
 	}
 	assert.Equal(t, []string{"test-session-id-test-connection-id.ogg"}, names)
+}
+
+// TestServerOggFileOutputForServices は、Ogg ファイルを開くのが音声を Ogg に変換する
+// サービスだけであることを確認する
+//
+// createSpeechHandler はサービス種別によらず 1 つの関数であるため、test と dump でも
+// ファイルを開くと、何も書かれていない空のファイルが ogg_dir に残る。
+// 外部サービスには接続しないよう、音声を送らずにボディを終える経路で確認する。
+func TestServerOggFileOutputForServices(t *testing.T) {
+	testCases := []struct {
+		// service は、テストするサービス種別
+		service string
+		// createsFile は、ogg_dir に Ogg ファイルが作られるか
+		createsFile bool
+	}{
+		{service: "test", createsFile: false},
+		{service: "dump", createsFile: false},
+		{service: "aws", createsFile: true},
+		{service: "awsv2", createsFile: true},
+		{service: "gcp", createsFile: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.service, func(t *testing.T) {
+			// 音声を送らずにボディを終えると、最初の音声の受信で io.EOF になり、
+			// 外部サービスへの接続の前に終わる。そのため外部サービスには接続しない。
+			// それでも AWS の SDK が実在の環境を読まないよう、AWS の環境変数だけはテスト用の値にする
+			setAwsEnvForTest(t, startSilentServerForTest(t))
+
+			config := Config{
+				ListenAddr: "127.0.0.1",
+				AwsRegion:  "us-east-1",
+				// 無音パケットを挿入すると音声が流れ、外部サービスへの接続に進むため無効にする
+				DisableSilentPacket: true,
+				EnableOggFileOutput: true,
+				OggDir:              t.TempDir(),
+			}
+
+			s, err := NewServer(&config, tc.service)
+			if err != nil {
+				t.Fatalf("サーバーの生成に失敗した: %v", err)
+			}
+
+			mux := http.NewServeMux()
+			handleRoute(mux, http.MethodPost, "/speech", s.createSpeechHandler(tc.service, nil), false)
+			handler := newMainHandler(mux, true)
+
+			// 音声を送らずにボディを終える
+			handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(http.NoBody))
+
+			entries, err := os.ReadDir(config.OggDir)
+			if err != nil {
+				t.Fatalf("Ogg ファイルの出力先の読み込みに失敗した: %v", err)
+			}
+
+			if !tc.createsFile {
+				assert.Empty(t, entries, "Ogg ファイルの出力先のファイル")
+				return
+			}
+
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			assert.Equal(t, []string{"test-session-id-test-connection-id.ogg"}, names)
+		})
+	}
 }
 
 // sora-session-id にパスの区切り文字や ".." を含む値が指定された場合は、ogg_dir の外にファイルを作成しない
