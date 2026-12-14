@@ -27,7 +27,7 @@
 - そのため、`enable_ogg_file_output = true`、`max_retry` が 1 以上、`-service aws`、`awsv2`、または `gcp` のときに再接続すると、それまでに保存した音声が消える。`awsv2` は `aws` と同じハンドラーに登録されている。
   - `ErrServerDisconnected` の経路も `SuzuError` の経路も、いまは `opus2ogg` が再度呼ばれる。
 - 前の試行の `opus2ogg` の goroutine は、ctx のキャンセル後に defer で `OggWriter.Close` を実行する。`Close` は後ろにシークして最後のページを EOS として書き直したあと、`fd.Close()` でファイルを閉じる。
-  - `OggWriter.Close` が必ず `fd.Close()` に到達する修正は、`0021-bug-fix-ogg-file-descriptor-leak.md` で完了している。この issue は `OggWriter.Close` を変更しない。
+  - `OggWriter.Close` が必ず `fd.Close()` に到達する修正は、`0021-bug-fix-ogg-file-descriptor-leak.md` で完了している。ただし、この issue の完了条件を満たすには `OggWriter.Close` を変更する必要があることが実装時に判明した (「前提の補正」と「解決方法」を参照)。
 - echo を使っていた頃から同じコードで、HTTP サーバーの実装とは関係ない。
 
 ### 再現手順
@@ -46,13 +46,16 @@
 - リトライ: ファイルをリクエストごとに 1 回だけ開き、試行をまたいで書き続ける。
 - 接続し直し: 前のリクエストが残したファイルに追記する。
 
-`os.Create` は既存のファイルを長さ 0 に切り詰めるため使わない。`os.OpenFile` に `os.O_CREATE` と `os.O_WRONLY` を指定し、開いた後に `Seek(0, io.SeekEnd)` で末尾へ移動する。`O_APPEND` は付けない (`OggWriter` が EOS のページを `WriteAt` で書き直すため)。
+`os.Create` は既存のファイルを長さ 0 に切り詰めるため使わない。`os.OpenFile` に `os.O_CREATE` と `os.O_RDWR` を指定し、開いた後に `Seek(0, io.SeekEnd)` で末尾へ移動する。`O_APPEND` は付けない (`OggWriter` が EOS のページを `WriteAt` で書き直すため)。`O_RDWR` にするのは、EOS のページの書き直しで `ReadAt` を使うためである (`O_WRONLY` では読み出しが `EBADF` になる)。開いた直後の書き込みの位置は先頭であるため、`Seek` は必須である。
 
 ### 前提の補正
 
 - `OggWriter.Close` は、`i.fd` が設定されている場合だけ `fd.Close()` でファイルを閉じる。`opus2ogg` が `o.fd` を設定する。
-- `OggWriter.Close` は `0021-bug-fix-ogg-file-descriptor-leak.md` で修正済みで、必ず `fd.Close()` に到達する。この issue は `OggWriter.Close` を変更しない。
-  - `0021` の変更で、`opus2ogg` は `fileClosed` の状態を持ち、`OggWriter` にファイルの後始末を任せたかどうかを記録している。この issue では、ファイルを閉じる責務を `createSpeechHandler` に移すため、`opus2ogg` の `fileClosed` の扱いを新しい形に合わせる。
+- `OggWriter.Close` は `0021-bug-fix-ogg-file-descriptor-leak.md` で修正済みで、必ず `fd.Close()` に到達する。
+  - ただし、`o.fd` を設定したまま試行を繰り返すと、試行が終わるたびに `OggWriter.Close` が同じファイルを閉じる。閉じたファイルには次の試行が書き込めないため、リトライの前後の音声を同じファイルに残せない。
+  - そのため、この issue では `OggWriter` に `lastPage func() error` を追加し、設定されている場合は `Close` が EOS のページの書き直しをこの関数に任せ、ファイルを閉じないようにする。ファイルを閉じる責務は `createSpeechHandler` が持つ。
+  - あわせて、共有されたファイルに書き直すページを作れるよう、`createEndOfStreamPage` を追加する。
+  - `0021` の変更で `opus2ogg` は `fileClosed` の状態を持っているが、この issue では `opus2ogg` はファイルを開かないため、`fileClosed` は不要になる。
 - `OggWriter.Close` は、EOS のページを `fd.WriteAt` で書く。`O_APPEND` を付けて開くと、ファイルへの書き込みが常に末尾へ行き、EOS のページの書き直しが追記になってしまう。そのためファイルは `O_APPEND` を付けずに開く。
 
 ### 変更内容
@@ -62,13 +65,15 @@
   - 既存のファイルがある場合は切り詰めず、末尾に追記する。接続し直しで同じファイル名になった場合も、それまでの音声が残る。
   - 既存のファイルが途中で切れている場合 (前回のプロセスがクラッシュした場合など) は、そのまま追記する。壊れたファイルの検出と修復は、この issue の範囲外とする。
   - ファイル名の組み立てと検証は、既存の `oggFilePath` を `createSpeechHandler` から呼ぶ。検証の失敗は、現行と同じくアダプターが 500 と `{"message":"Internal Server Error"}` を返す。`0005-bug-fix-ogg-file-path-traversal.md` は closed で、この検証が入っている。
-  - 開いたファイルは、`createSpeechHandler` の defer でリクエストの終了時に 1 回だけ閉じる。`createSpeechHandler` の defer は後から登録したものが先に実行されるため、ファイルを閉じる defer は、ボディの読み込みを待つ defer との順序を決めて登録する。
+  - 開いたファイルは、`createSpeechHandler` の defer でリクエストの終了時に閉じる。`createSpeechHandler` の defer は後から登録したものが先に実行されるため、ファイルを閉じる defer は、ボディの読み込みを待つ defer との順序を決めて登録する。
 - `serviceHandlerInterface` の `Handle` に、開いたファイル (`*os.File` または `nil`) を受け取る引数を追加する。`newServiceHandlerFunc` のシグネチャは変えず、`Config` にもファイルを入れない。
   - ファイルを開くかどうかの判断は `createSpeechHandler` だけが行い、`opus2ogg` は受け取ったファイルを使うだけにする。`EnableOggFileOutput` を `opus2ogg` でも参照すると、判断が二重になるため参照しない。
   - `AmazonTranscribeV2Handler.Handle` と `SpeechToTextHandler.Handle` は、受け取ったファイルを `opus2ogg` に渡す。`nil` の場合はファイルに書かない。
   - `TestHandler.Handle` と `PacketDumpHandler.Handle` は、受け取ったファイルを使わず、`opus2ogg` を呼ばない (現状と同じ)。
   - `service_handler.go` のインターフェースと、4 つの実装のシグネチャを合わせる。あわせて `test_handler_test.go` の `ConnectErrorTestHandler` (テストで使う 5 つ目の実装) も更新する。
-- `opus2ogg` は、Ogg ファイルを開かず、受け取ったファイルがあれば `o.fd = f` と `io.MultiWriter` に加える。ファイルを閉じない。ファイルを閉じるのは `createSpeechHandler` だけとする。
+- `opus2ogg` は、Ogg ファイルを開かず、受け取ったファイルを `io.MultiWriter` に加える。`o.fd` は設定しない。ファイルを閉じない。ファイルを閉じるのは `createSpeechHandler` だけとする。
+  - `o.fd` を設定すると、試行が終わるたびに `OggWriter.Close` がファイルを閉じてしまう。そのため、EOS のページの書き直しは `OggWriter.lastPage` に処理として渡し、`opus2ogg` 側で書き直す。
+  - `opus2ogg` は、試行の終わりに音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ `release` を返す。次の試行が始まる前にファイルの末尾を確定させる必要があるためである。
 - `createSpeechHandler` はサービス種別にかかわらず 1 つの関数であるため、`EnableOggFileOutput` が有効なら `test` と `dump` でもファイルを開くことになる。何も書かれない空のファイルが `ogg_dir` に残るのは現行からの退行になるため、次のどちらかを選ぶ。
   - `createSpeechHandler` がサービス種別を見て、Ogg ファイルを書くサービス (`aws`、`awsv2`、`gcp`) のときだけ開く。この issue ではこの方法を採る。
   - サービスによらず開き、空のファイルを残す。この場合は `CHANGES.md` に挙動の変更として書く。
@@ -80,7 +85,7 @@
 - 再接続の前後の音声が、同じ Ogg ファイルに失われずに保存される。1 つのファイルに chained Ogg (試行ごとの `OpusHead` / `OpusTags` を持つ Ogg ストリームが並ぶ) として両方の試行の音声のページが残る。
 - `createSpeechHandler` は、リクエストの中で Ogg ファイルを 1 回だけ開く。試行がやり直されても開き直さない。
 - 接続し直しで同じファイル名になった場合も、既存の内容が残る。`os.Create` を使わず、既存のファイルがあれば末尾に追記する。
-- `createSpeechHandler` が作ったファイルは、リクエストの終了後に閉じられる。閉じる処理は `createSpeechHandler` の defer の 1 箇所だけで、`opus2ogg` はファイルを閉じない (設計上の制約。二重に閉じないこと)。
+- `createSpeechHandler` が作ったファイルは、リクエストの終了後に閉じられる。閉じる処理は `createSpeechHandler` の defer の 1 箇所だけとし、`opus2ogg` と試行ごとの `OggWriter` はファイルを閉じない。
 - `test` と `dump` では、`EnableOggFileOutput` が有効でも `ogg_dir` に Ogg ファイルが作られない。
 - 上記を確認するテストがある。テストは次を含む。
   - `opus2ogg` に同じ `*os.File` を渡して 2 回続けて呼び、書き込んだ後にファイルを読み直すと、前の呼び出しの音声のページと後の呼び出しの音声のページがどちらも残っている。`TestOggFileWriting` と同じ形で `opus2ogg` を直接呼ぶ。
@@ -88,6 +93,7 @@
   - `handler_test.go` の `TestOggFileWriting` の `success` にある「`OpusHead` と `OpusTags` が 1 つだけ」の確認は、`opus2ogg` を 1 回だけ呼ぶテストなので従来どおり通る。2 回呼ぶテストでは、`OpusHead` が 2 つになることを許す。
   - `createSpeechHandler` を通すテストで、`-service test` では `ogg_dir` にファイルが作られないことと、`-service aws` ではファイルが作られることを確認する (`server_test.go` の `TestServerOggFileOutput` と同型)。
   - `createSpeechHandler` の 2 回目の試行でも Ogg ファイルを開き直さないことを、試行ループの構造 (ファイルを開くのはループの外) と、`opus2ogg` に同じ `*os.File` を渡す上のテストで確認する。外部サービスを経由して `ErrServerDisconnected` を起こすテストは書かない (決まった方法がないため)。
+  - `opus2ogg` に同じ `*os.File` を渡すテストでは、1 回目の試行を切断として中断させる。さらに、試行の後にファイルのディスクリプタが開いたままであることも確認する。試行ごとに `OggWriter` がファイルを閉じると、2 回目の試行が同じファイルに書けないためである。
   - リクエストの終了後に、Ogg ファイルのディスクリプタが閉じられていることを確認する。`test` と `dump` ではファイルを作らないため、この確認は `-service aws` の経路で行う。`ogg_file_close_test.go` の `waitUntilFileClosedForCloseTest` と同じく、`/dev/fd` の各エントリを開いて `Stat` し、対象のファイルとデバイスと inode が一致するエントリがなくなるまで待つ。
 - モックやスタブは使わない。
 - 次の呼び出しを新しいシグネチャに合わせて更新する。
@@ -101,7 +107,9 @@
   - `directory does not exist` (`os.ErrNotExist` を確認する)
   - `disable_ogg_file_output` (ファイルが作られないことを確認する)
   - パス検証の検証が消えないことを優先し、`createSpeechHandler` 経由で確認できるものはそちらへ移す。
-- `issues/0021-bug-fix-ogg-file-descriptor-leak.md` の `OggWriter.Close` の変更は、この issue では行わない。`0021` は完了済み (`Deps-Closed` に含む) で、この issue はその変更を前提にする。
+  - 実際の対応: `invalid file name`、`no permission`、`directory does not exist` は `oggFilePath` と `openOggFile` を直接呼ぶ形に移した。`disable_ogg_file_output` は、ファイルを作らないことの確認が `TestServerOggFileOutputForServices` と重複するため削除した。
+- `issues/0021-bug-fix-ogg-file-descriptor-leak.md` の `OggWriter.Close` の変更を前提にする。`0021` は完了済み (`Deps-Closed` に含む)。
+- `OggWriter.Close` は、この issue で `lastPage` の分岐だけを追加する。`0021` で入れた EOS のページの書き直しと `fd.Close()` の処理は変えない。
 - `issues/0060-bug-fix-detect-client-disconnect-while-connecting.md` (完了済み) の変更後の `createSpeechHandler` に対して実装する。
 - `issues/0041-refactor-create-speech-handler.md` と `issues/0042-refactor-service-handler-interface.md` は、この issue が変更する `createSpeechHandler` と `serviceHandlerInterface` をさらに変更する。どちらを先に完了させるかは決まっていないため、着手時にどちらかを決める。この issue を先に完了させる場合は、`0041` と `0042` の設計方針をこの issue の変更に合わせて更新する。
 
