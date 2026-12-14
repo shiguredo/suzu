@@ -48,9 +48,17 @@ func (i *OggWriter) Write(opusPacket *codecs.OpusPacket) error {
 
 	i.previousGranulePosition += count * granulePosition
 
+	// 書き込みに成功したページの値を記録する
+	//
+	// 書き込みに失敗したページは、ファイルに残っているページと値が一致しない場合がある
+	i.recordPage(i.pageIndex, i.previousGranulePosition, pageHeaderTypeContinuationOfStream)
 	data := i.createPage(payload, pageHeaderTypeContinuationOfStream, i.previousGranulePosition, i.pageIndex)
+	if err := i.writeToStream(data); err != nil {
+		i.clearPage()
+		return err
+	}
 	i.pageIndex++
-	return i.writeToStream(data)
+	return nil
 }
 
 // config         | frame size | PCM samples
