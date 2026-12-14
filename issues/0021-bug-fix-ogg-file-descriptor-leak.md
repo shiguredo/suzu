@@ -1,7 +1,7 @@
 # Ogg ファイルの出力を有効にするとファイルディスクリプタを閉じずに終了する
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-14
 - Branch: feature/fix-ogg-file-descriptor-leak
 - Polished: 2026-12-01
 
@@ -42,3 +42,30 @@
 - Ogg ファイルの出力を有効にしたセッションが終わると、ファイルディスクリプタが閉じられている。
 - 音声を 1 つ以上受信した場合、保存した Ogg ファイルの最後のページが EOS になっている。ペイロードが 255 バイト以上のページでも、最後のページが正しい位置に書かれている。
 - 上記を確認するテストがある。モックやスタブは使わない。
+
+## 解決方法
+
+- `patch/oggwriter.go.patch` を更新し、`make patch` で `oggwriter.go` を生成し直した。
+  - `OggWriter.Close` は、EOS のページを `i.stream` (ファイルと pipe をまとめた `io.MultiWriter`) ではなく `i.fd` に `WriteAt` で書くようにした。pipe が先に閉じていても、ファイルへの書き込みは成功する。
+  - シーク位置と読み出しのオフセットを、最後のページのセグメント数 (`lastPayloadSize/255+1`) から求めるようにした。ペイロードが 255 バイト以上のページでも、EOS のページが正しい位置に書かれる。
+  - シーク、読み出し、EOS のページの書き込みのいずれかが失敗した場合も、`fd.Close()` を呼ぶようにした。`fd.Close()` のエラーも返す。
+  - エラーの文言は、同じファイルの既存のエラーに合わせて英語にした (`failed to seek`、`failed to read the last page`、`failed to write the end of stream page`)。
+- 書き込みに成功したページの値を記録し、失敗した場合は記録を取り消すようにした。
+  - `createPage` が作った値ではなく、書き込みに成功したページの `pageIndex`、granule、ヘッダーの種別を覚える。
+  - 書き込みに失敗したページは、ファイルに残っているページと値が一致しない場合がある。記録を取り消すことで、`Close` がそのページを EOS で上書きしない。
+  - 書き込みに成功したページがない場合は、シークや読み出しを行わず、`fd.Close()` の結果だけを返す。空のファイルへのシークが失敗して、正常な終了がエラーのログになるのを防ぐ。
+  - EOS を書くときは、覚えたページの値を使い、ヘッダーの種別に EOS を足す。ID ヘッダーのページなら BOS を残す。
+- `oggwriter_ext.go` の `Write` も、書き込みに成功した後に `pageIndex` を増やす順序に揃えた。
+- `handler.go` の `opus2ogg` を修正した。
+  - 作成したファイルは、`NewWithoutHeader` に失敗した場合も含めて、すべての経路で閉じる。
+  - `o.Close()` のエラーを捨てずにログに出す。
+  - `*os.File` の `Close` は 2 回目でエラーを返すため、`OggWriter` に後始末を任せたかどうかを記録し、二重に閉じないようにした。
+- テストを追加した (`ogg_file_close_test.go`)。モックやスタブは使っていない。
+  - `TestOggFileOutputClosesFileDescriptor`: セッションの終了後に `/dev/fd` を調べ、ファイルディスクリプタが閉じられていることを確認する。あわせて、最後のページが EOS であることを確認する。`/dev/fd` の各エントリを開いて `Stat` し、対象のファイルとデバイスと inode が一致するかで判定する。Darwin では、開いているファイルディスクリプタへの `Readlink` が失敗するため、リンクの参照先では判定できない。
+  - `TestOggFileOutputWritesEOSForLargePayload`: 500 バイトのペイロードを送り、最後のページが EOS で、セグメントの表とペイロードの長さが一致することを確認する。
+  - `TestOggFileOutputWithoutAudioDoesNotLogError`: 音声を 1 つも受信せずに終わった場合でも、ファイルが閉じられ、error レベルのログが出ないことを確認する。
+  - `TestOggWriterPageWriteFailureDoesNotOverwrite`: ページの書き込みがファイルに届いた後に失敗した場合に、EOS のページでファイルにあるページを上書きしないことを確認する。ID ヘッダーとコメントヘッダーの両方で確認する。記録の取り消しを外すと、2 つのテストの両方が失敗することを確認した。
+- 実際に Amazon Transcribe に接続して音声を保存し、確認した。
+  - セッション中は `.ogg` のファイルディスクリプタが `lsof` に表示され、停止後は表示されなくなった。
+  - 保存した Ogg ファイルは 2938 ページで、最後のページのヘッダーの種別は `0x4` (EOS) だった。
+- `CHANGES.md` の `## develop` に `[FIX]` を追加した。
