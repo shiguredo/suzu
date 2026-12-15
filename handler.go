@@ -202,8 +202,9 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 			// 終了を待ってから、この defer が実行される。書き込みの goroutine が
 			// ファイルに書き終える前に閉じると、音声の書き込みが失敗する。
 			//
-			// 音声を書き込む試行では、試行の Handle が戻る前に書き込みの goroutine を終わらせ、
-			// EOS のページの書き直しが終わっている。ここでの Close は、音声を 1 ページも
+			// 音声を書き込む試行では、書き込みの goroutine は試行が終わるまで続き、
+			// 試行の終了時に createSpeechHandler が release を呼んで終わらせる。release は
+			// EOS のページの書き直しが終わるまで待つ。ここでの Close は、音声を 1 ページも
 			// 書かなかった場合 (試行が 1 回も行われなかった場合など) を含めて必ず行う。
 			defer func() {
 				if err := oggFile.Close(); err != nil {

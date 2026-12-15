@@ -297,9 +297,9 @@ func TestOggFileOutputKeepsAudioOnRetry(t *testing.T) {
 
 	// 外部サービスから切断された試行として、ctx を終了させて中断する
 	//
-	// Handle は、読み手 (音声を送る側) が reader を閉じただけでも、戻る前に release を呼ぶ。
-	// ここでも同じ順に後始末し、書き込みの goroutine が EOS のページを書き終えるまで待ってから
-	// 次の試行を始める。release を呼ばずに次の試行を始めると、書きかけのページが残る。
+	// 試行が終わったら、createSpeechHandler は reader を閉じてから release を呼び、
+	// 書き込みの goroutine が EOS のページを書き終えるまで待ってから次の試行を始める。
+	// ここでも同じ順に後始末する。release を呼ばずに次の試行を始めると、書きかけのページが残る。
 	retryCancel()
 	firstReader.Close()
 	firstRelease()
