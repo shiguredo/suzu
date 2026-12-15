@@ -627,16 +627,18 @@ func isOggFileOutputTarget(serviceType string) bool {
 
 // openOggFile は、音声を保存する Ogg ファイルを開く
 //
-// ファイルを開くのはこの関数だけで、opus2ogg は受け取ったファイルに書くだけであり、
-// ファイルを閉じるのは OggWriter.Close と createSpeechHandler の defer である。
+// ファイルを開くのはこの関数だけで、opus2ogg は受け取ったファイルに書くだけである。
+// ファイルを閉じるのは、この関数が返す 2 つ目の戻り値の関数である
+// (createSpeechHandler の defer が呼ぶ)。
 //
 // 接続し直しで同じファイル名になった場合もそれまでの音声を残すため、既存のファイルは
 // 切り詰めずに末尾へ追記する。os.Create は既存のファイルを長さ 0 に切り詰めるため使わない。
-// O_APPEND を付けないのは、OggWriter.Close が最後のページを WriteAt で EOS に書き直すためである。
-// O_APPEND を付けると、WriteAt を含むすべての書き込みが末尾に行き、EOS のページが追記になる。
+// O_APPEND を付けないのは、最後のページを WriteAt で EOS に書き直すためである
+// (writeEndOfStreamPage)。O_APPEND を付けたファイルへの WriteAt は末尾へ追記せず、
+// エラーを返す。
 //
-// 書き込みと読み出しの両方を許可するのは、OggWriter.Close が最後のページを ReadAt で読み、
-// ページの値を作り直して WriteAt で書き直すためである。O_WRONLY で開くと読み出しが
+// 書き込みと読み出しの両方を許可するのは、writeEndOfStreamPage が最後のページを ReadAt で
+// 読み、ページの値を作り直して WriteAt で書き直すためである。O_WRONLY で開くと読み出しが
 // EBADF になり、音声を 1 つ以上保存したセッションの終了時に EOS を書けない。
 //
 // 新しく作るファイルの権限は、利用者が決めた ogg_dir の下に、デバッグ用の音声を
