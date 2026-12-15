@@ -17,7 +17,7 @@
 - リトライの待ちに `goto retry` を使い、select の中から外側のループに `continue` している。
 - 試行の closure の `defer` で `cancelServiceHandler()`、`release()`、`reader.Close()` を呼んでいる。
 - Ogg ファイルは、`createSpeechHandler` がリクエストの中で 1 回だけ開き (`openOggFile`)、リクエストの終了時に `defer` で閉じる (その間、同じファイル名のリクエストは `lockOggFile` で排他する)。試行の closure にはファイルを開く処理も閉じる処理もない。
-  - 試行の closure が返す `release` は、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。リトライする場合とリクエストの終了時に `release` を呼び、ファイルの末尾を確定させてから次へ進む。
+  - `Handle` が返す `release` は、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。試行の closure は、`Handle` が返した `release` を `defer` で呼ぶ。リトライする場合とリクエストの終了時に `release` を呼び、ファイルの末尾を確定させてから次へ進む。
 - エラーの判定が壊れやすい。
   - `SuzuError` の判定は `err.(*SuzuError)` の型アサーションで、`SuzuConfError` の判定は `errors.As` で、書き方がそろっていない。
   - `ErrServerDisconnected` の分岐は、`err.(interface{ Unwrap() []error })` を ok を確認せずに型アサーションし、`errs[0]` を元のエラーとみなしている。現在の生成元はすべて `errors.Join(err, ErrServerDisconnected)` で、元のエラーが 1 番目にあるため安全だが、`fmt.Errorf("%w", ...)` で包む実装が入ると型アサーションが失敗して panic する。`Unwrap()` が空のスライスを返した場合も `errs[0]` で panic する。
@@ -30,8 +30,8 @@
 - type: error を書き込む処理と、識別子を付けたサブロガーを、`createSpeechHandler` の中で 1 回だけ用意して使い回す。`flushResponse` も同じサブロガーを受け取る形にして、`handler.go` の該当するログで `Str("channel_id", ...)` と `Str("connection_id", ...)` を繰り返さない。
 - リトライの待ちを `goto` を使わない形にし、select の中から外側のループへの `continue` も使わない形にする。試行ごとの処理を関数に切り出し、その関数の中で `defer` を使って後始末する。これにより、再接続のたびに defer が積み上がらないようにする。
   - 切り出した関数の `defer` で後始末するのは、`cancelServiceHandler()`、`release()`、`reader.Close()` とする。`release` は `Handle` が返したものを、その試行の終了時 (リトライする場合とリクエストの終了時) に呼ぶ。
-  - Ogg ファイルの `openOggFile` は、試行ごとの関数ではなく `createSpeechHandler` のリクエストの中 (試行のループの外) で 1 回だけ呼ぶ。ファイルの `Close` も、試行ごとの関数ではなく `createSpeechHandler` の `defer` でリクエストの終了時に行う。試行ごとの関数でファイルを閉じると、試行のたびに同じファイルが閉じられ、2 回目以降の試行が同じファイルに書けなくなる (0012 で実装済み)。
-  - ファイルの `Close` は、試行の closure の `release` より後に実行される。`release` が書き込みの goroutine を終わらせ、EOS のページを書き直してからファイルを閉じる。
+  - Ogg ファイルの `openOggFile` は、試行ごとの関数ではなく `createSpeechHandler` のリクエストの中 (試行のループの外) で 1 回だけ呼ぶ。ファイルの `Close` も、試行ごとの関数ではなく `createSpeechHandler` の `defer` でリクエストの終了時に行う。0012 で、試行ごとにファイルを閉じず、リクエストの中で 1 回だけ開いて閉じる形を実装済みである。試行ごとの関数でファイルを閉じると、試行のたびに同じファイルが閉じられ、2 回目以降の試行が同じファイルに書けなくなる。
+  - ファイルの `Close` は、試行の closure が `defer` で呼ぶ `release` より後に実行される。`release` が書き込みの goroutine を終わらせ、EOS のページを書き直してからファイルを閉じる。
 - エラーの判定は `errors.As` / `errors.Is` にそろえる。
   - `ErrServerDisconnected` の元のエラーは、`errors.As` で `interface{ Unwrap() []error }` を取り出し、`Unwrap()` が空でないことを確認してから、最初の `ErrServerDisconnected` 以外の要素から取り出す。`fmt.Errorf("%w", ...)` で包まれていても `errors.As` は包みをたどる。`errs[0]` の順序に依存しない。要素が見つからない場合は `err` をそのまま元のエラーとして扱い、type: error のレスポンスとログの内容を変えない。
   - `retry interrupted` は `errors.New("retry interrupted")` で作った sentinel を返し、`errors.Is` で判定できるようにする。エラーの文言は `retry interrupted` のままにする。
