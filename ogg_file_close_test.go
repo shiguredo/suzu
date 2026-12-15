@@ -271,9 +271,9 @@ func TestOggFileOutputKeepsAudioOnRetry(t *testing.T) {
 	}
 
 	// createSpeechHandler と同じく、リクエストの中で 1 回だけ開く
-	oggFile, err := openOggFile(oggFilePathForCloseTest(t, oggDir, header))
+	oggFile, closeOggFile, err := openOggFile(oggFilePathForCloseTest(t, oggDir, header))
 	require.NoError(t, err, "Ogg ファイルの作成")
-	defer oggFile.Close()
+	defer closeOggFile()
 
 	// 1 回目の試行は、音声を 1 つ受信した後に切断されて終わる
 	retryCtx, retryCancel := context.WithCancel(t.Context())
@@ -384,9 +384,9 @@ func TestOggFileOutputAppendsToExistingFile(t *testing.T) {
 	existing := []byte("既存のファイルの内容")
 	require.NoError(t, os.WriteFile(path, existing, 0o644), "既存のファイルの作成")
 
-	f, err := openOggFile(path)
+	f, closeOggFile, err := openOggFile(path)
 	require.NoError(t, err, "Ogg ファイルの作成")
-	defer f.Close()
+	defer closeOggFile()
 
 	// 書き込みの位置が、既存の内容の末尾になっていることを確認する
 	offset, err := f.Seek(0, io.SeekCurrent)
@@ -450,9 +450,9 @@ func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
 	filePath, err := oggFilePath(oggDir, header)
 	require.NoError(t, err, "Ogg ファイルのパス")
 
-	f, err := openOggFile(filePath)
+	f, closeOggFile, err := openOggFile(filePath)
 	require.NoError(t, err, "Ogg ファイルの作成")
-	defer f.Close()
+	defer closeOggFile()
 
 	reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, f, header)
 	require.NoError(t, err, "opus2ogg")
@@ -535,9 +535,9 @@ func TestOggFileOutputWithoutAudioDoesNotLogError(t *testing.T) {
 	filePath, err := oggFilePath(oggDir, header)
 	require.NoError(t, err, "Ogg ファイルのパス")
 
-	f, err := openOggFile(filePath)
+	f, closeOggFile, err := openOggFile(filePath)
 	require.NoError(t, err, "Ogg ファイルの作成")
-	defer f.Close()
+	defer closeOggFile()
 
 	reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, f, header)
 	require.NoError(t, err, "opus2ogg")

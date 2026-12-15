@@ -185,7 +185,8 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// ファイルを開くと、何も書かれていない空のファイルが ogg_dir に残る。
 		var oggFile *os.File
 		if s.config.EnableOggFileOutput && isOggFileOutputTarget(serviceType) {
-			oggFile, err = openOggFile(oggFilePath)
+			var closeOggFile func()
+			oggFile, closeOggFile, err = openOggFile(oggFilePath)
 			if err != nil {
 				zlog.Error().
 					Err(err).
@@ -195,7 +196,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 				return newHTTPError(http.StatusInternalServerError)
 			}
 
-			// Ogg ファイルは、リクエストの終了時に必ず閉じる
+			// Ogg ファイルは、リクエストの終了時に必ず閉じ、同じファイル名の排他を解く
 			//
 			// defer は後から登録したものが先に実行される。この defer は、ctx を cancel する
 			// 上の defer や、ボディの読み込みの終了を待つ上の defer より後に登録しているため、
@@ -204,18 +205,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 			// 書き直しが終わるまで待っている。そのため、この Close が実行される時点では
 			// 書き込みは終わっている。ここでの Close は、音声を 1 ページも書かなかった場合
 			// (試行が 1 回も行われなかった場合など) も含めて必ず行う。
-			defer func() {
-				if err := oggFile.Close(); err != nil {
-					// ファイルが既に閉じている場合は、閉じ損ねではないため記録しない
-					if !errors.Is(err, os.ErrClosed) {
-						zlog.Error().
-							Err(err).
-							Str("channel_id", h.SoraChannelID).
-							Str("connection_id", h.SoraConnectionID).
-							Send()
-					}
-				}
-			}()
+			defer closeOggFile()
 		}
 
 		// リクエストのボディの読み取りのエラーを、Handle の戻りを待たずに切断として扱う
@@ -653,25 +643,99 @@ func isOggFileOutputTarget(serviceType string) bool {
 // 保存するファイルとして、所有者以外が書き換えられない 0644 にする。
 //
 // ファイルを開くかどうかの判断は呼び出し元が行う。
-func openOggFile(oggFilePath string) (*os.File, error) {
+//
+// 同じファイル名のリクエストが重なると、別々に開いたファイルに互いのページが
+// 書き込まれ、ページが混ざる。そのため、ファイルを開く前に同じファイル名の処理を
+// 排他する。戻り値の release は、ファイルを閉じて排他を解く。呼び出し元は、
+// そのリクエストの終了時に 1 回だけ呼ぶ。
+func openOggFile(oggFilePath string) (*os.File, func(), error) {
+	release := lockOggFile(oggFilePath)
+
 	f, err := os.OpenFile(oggFilePath, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
-		return nil, err
+		release()
+		return nil, nil, err
 	}
 
 	// 既存のファイルの末尾に追記する位置へ移動する
 	//
 	// 開いた直後の書き込みの位置は先頭のため、既存の音声を上書きしないよう末尾へ移動する。
 	// 通常は失敗しないが、失敗した場合に開いたファイルを残さないよう、閉じてからエラーを返す。
+	// 失敗した場合も、排他を解く。
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		// 開いたファイルの後始末と、シークのエラーの両方を残す
 		if cerr := f.Close(); cerr != nil {
-			return nil, fmt.Errorf("failed to seek to the end of the file: %w (close: %v)", err, cerr)
+			release()
+			return nil, nil, fmt.Errorf("failed to seek to the end of the file: %w (close: %v)", err, cerr)
 		}
-		return nil, err
+		release()
+		return nil, nil, err
 	}
 
-	return f, nil
+	var closeOnce sync.Once
+	closeFile := func() {
+		closeOnce.Do(func() {
+			if err := f.Close(); err != nil {
+				// ファイルが既に閉じている場合は、閉じ損ねではないため記録しない
+				if !errors.Is(err, os.ErrClosed) {
+					zlog.Error().
+						Err(err).
+						Str("ogg_file", oggFilePath).
+						Send()
+				}
+			}
+			release()
+		})
+	}
+
+	return f, closeFile, nil
+}
+
+// oggFileLocks は、同じファイル名の処理を排他するためのロック
+//
+// キーはファイルのパスである。ロックは使っているリクエストがなくなり次第、
+// 取り除く。複数の Server で同じ ogg_dir を指す場合も、この 1 つの表で排他する。
+var oggFileLocks = struct {
+	mu    sync.Mutex
+	locks map[string]chan struct{}
+}{locks: map[string]chan struct{}{}}
+
+// lockOggFile は、同じファイル名の処理を排他し、排他を解く関数を返す
+//
+// 排他しているリクエストが終わるまで待つ。ファイル名のパスごとに排他するため、
+// 別のファイル名のリクエストは待たされない。
+// 戻り値の関数は複数回呼んでも安全である。
+func lockOggFile(oggFilePath string) func() {
+	lock := make(chan struct{})
+
+	// 既に同じファイル名のロックがある場合は、そのロックが解かれるまで待つ
+	oggFileLocks.mu.Lock()
+	for {
+		existing, ok := oggFileLocks.locks[oggFilePath]
+		if !ok {
+			oggFileLocks.locks[oggFilePath] = lock
+			oggFileLocks.mu.Unlock()
+			break
+		}
+		// ロックが外れるのを待つ
+		oggFileLocks.mu.Unlock()
+		<-existing
+		oggFileLocks.mu.Lock()
+	}
+
+	// ロックを解除する
+	//
+	// 解除する前に、同じファイル名の待っているリクエストを起こすため、チャネルを閉じる。
+	// チャネルを閉じた後に、次のリクエストが同じファイル名のロックを取れるようにする。
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			oggFileLocks.mu.Lock()
+			delete(oggFileLocks.locks, oggFilePath)
+			close(lock)
+			oggFileLocks.mu.Unlock()
+		})
+	}
 }
 
 // opus2ogg は、受信した音声を Ogg に変換して返す

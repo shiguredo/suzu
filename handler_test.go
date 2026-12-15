@@ -750,11 +750,11 @@ func TestOggFileWriting(t *testing.T) {
 		if !assert.NoError(t, err) {
 			return
 		}
-		f, err := openOggFile(filePath)
+		f, closeOggFile, err := openOggFile(filePath)
 		if !assert.NoError(t, err) {
 			return
 		}
-		defer f.Close()
+		defer closeOggFile()
 
 		reader, release, err := opus2ogg(ctx, opusCh, sampleRate, channelCount, f, header)
 		if assert.NoError(t, err) {
@@ -928,9 +928,10 @@ func TestOggFileWriting(t *testing.T) {
 		if !assert.NoError(t, err) {
 			return
 		}
-		f, err := openOggFile(filePath)
+		f, closeOggFile, err := openOggFile(filePath)
 		assert.ErrorIs(t, err, os.ErrPermission)
 		assert.Nil(t, f)
+		assert.Nil(t, closeOggFile)
 	})
 
 	t.Run("directory does not exist", func(t *testing.T) {
@@ -956,9 +957,10 @@ func TestOggFileWriting(t *testing.T) {
 		if !assert.NoError(t, err) {
 			return
 		}
-		f, err := openOggFile(filePath)
+		f, closeOggFile, err := openOggFile(filePath)
 		assert.ErrorIs(t, err, os.ErrNotExist)
 		assert.Nil(t, f)
+		assert.Nil(t, closeOggFile)
 	})
 }
 
