@@ -150,6 +150,8 @@
   - `TestOggFileOutputWritesEOSAfterPipeFailure` (`ogg_file_close_test.go`) を追加した。ファイルへの書き込みが成功した後に pipe への書き込みが失敗した場合でも、最後のページが EOS になることを確認する。
 - 変更したこと (実装の途中で追加したもの)
   - 同じファイル名のリクエストが重なると、別々に開いたファイルに互いのページが書き込まれ、ページが混ざる。そのため、`lockOggFile` でファイルのパスごとに排他し、`openOggFile` は排他を取ってからファイルを開き、閉じるときに排他を解く。
+- 後続の issue への反映
+  - この issue を `0041` / `0042` より先に完了させたため、`issues/0041-refactor-create-speech-handler.md` と `issues/0042-refactor-service-handler-interface.md` の設計方針と完了条件を、この issue の変更 (Ogg ファイルはリクエストの中で 1 回だけ開き、試行ごとの関数では閉じない、`Handle` は `*os.File` を受け取り、成功時は `release` を返したまま戻る、試行の終了時に `createSpeechHandler` が `release` を呼んで書き込みの goroutine を待つ) に合わせて更新した。
 - 確認したこと
   - `go test -race` がすべて通る。
   - `OggWriter` にファイルを渡す退行を入れると `TestOggFileOutputKeepsAudioOnRetry` が失敗する。
