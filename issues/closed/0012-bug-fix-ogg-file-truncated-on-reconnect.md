@@ -124,7 +124,7 @@
   - `isOggFileOutputTarget` を追加し、`test` と `dump` では `enable_ogg_file_output` が有効でもファイルを開かない (空のファイルを残さない)。
 - `patch/oggwriter.go.patch` (`OggWriter` の生成元に当たる `_third_party/pion/oggwriter.go` のパッチ)
   - `OggWriter` に `lastPage func() error` を追加した。設定されている場合、`Close` は EOS のページの書き直しをこの関数に任せ、ファイルを閉じない。
-  - この追加が必要な理由は、1 つの `*os.File` を試行ごとの `OggWriter` に渡すと、試行の終了時に `OggWriter.Close` がファイルを閉じてしまい、2 回目以降の試行が同じファイルに書けなくなるためである。この issue は当初 `OggWriter.Close` を変更しない方針だったが、`createSpeechHandler` で開いたファイルを使い続ける以上、前提が成立しないことが実測で分かったため、書き直しの処理だけを分離する最小限の変更を行った。
+  - この追加が必要な理由は、1 つの `*os.File` を試行ごとの `OggWriter` に渡すと (`fd` を設定すると)、`lastPage` を設定しない限り試行の終了時に `OggWriter.Close` がファイルを閉じてしまい、2 回目以降の試行が同じファイルに書けなくなるためである。この issue は当初 `OggWriter.Close` を変更しない方針だったが、`createSpeechHandler` で開いたファイルを使い続ける以上、前提が成立しないことが実測で分かったため、書き直しの処理だけを分離する最小限の変更を行った。
   - `createEndOfStreamPage` を追加し、共有されたファイルのためのページ生成を、`OggWriter` の状態に依存せずに行えるようにした。
 - `handler.go` の EOS 書き直し
   - 最後に書き込みに成功したページの値 (`oggPage`) を試行ごとに記録し、`writeEndOfStreamPage` で `WriteAt` により EOS を立てて書き直す。書き直す前に、記録した位置のページが記録したページと一致することを確認し、一致しない場合はページを壊さずにエラーにする。

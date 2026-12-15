@@ -756,9 +756,8 @@ func lockOggFile(oggFilePath string) func() {
 // これが終わる前に次の試行が同じファイルに書き始めると、後の試行のページが書きかけのまま
 // 残る。そのため、呼び出し元は次の試行を始める前に release を呼んで待つ。
 //
-// 試行をまたいで同じファイルに書き続けられるよう、OggWriter にファイルを渡さない (fd を設定しない)。
-// OggWriter にファイルを渡すと (fd を設定すると)、その試行の終了時に OggWriter.Close が
-// ファイルを閉じてしまい、次の試行が同じファイルに書けなくなる。ファイルの読み書きは
+// OggWriter にファイルを渡さない (fd を設定しない)。OggWriter.Close には、最後のページを
+// EOS に書き直す writeEndOfStreamPage を呼ぶ処理を渡す。ファイルの読み書きは
 // writeEndOfStreamPage が行う。
 func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelCount uint16, oggFile *os.File, header soraHeader) (io.ReadCloser, func(), error) {
 	oggReader, oggWriter := io.Pipe()
@@ -808,9 +807,8 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 	// 最後のページを EOS に書き直す処理
 	//
 	// ファイルは試行をまたいで使い続けるため、OggWriter にファイルを渡さず (fd を設定せず)、
-	// 書き直すページの値もこの関数側で記録する。OggWriter.Close には、writeEndOfStreamPage を
-	// 呼ぶ処理を渡す。OggWriter にファイルを渡すと (fd を設定すると)、その試行の終了時に
-	// OggWriter.Close がファイルを閉じてしまい、次の試行が同じファイルに書けない。
+	// 書き直すページの値もこの関数側で記録する。oggFile が nil でない場合は、OggWriter.Close に
+	// writeEndOfStreamPage を呼ぶ処理を渡す。ファイルの読み書きは writeEndOfStreamPage が行う。
 	var lastPage *oggPage
 	var writeEndOfStream func() error
 	if oggFile != nil {
@@ -829,8 +827,10 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 		}
 		// この試行の EOS の書き直しを任せる
 		//
-		// 書き直しの処理は、Close を呼ぶ前に設定しておく必要がある。ここで設定しないと、
-		// OggWriter.Close が fd を閉じ、次の試行が同じファイルに書けなくなる。
+		// この関数は OggWriter に fd を設定しない。lastPage を設定しない場合、OggWriter.Close は
+		// 書き込み先 (oggPageWriter) に Close メソッドがないため、何もせずに戻る。
+		// 最後のページを EOS に書き直す writeEndOfStreamPage を実行させるために、
+		// Close を呼ぶ前にここで設定しておく。
 		o.lastPage = writeEndOfStream
 		defer func() {
 			// 最後に書き込みに成功したページを記録しておく
