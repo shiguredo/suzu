@@ -783,14 +783,21 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 		})
 	}
 
-	writers := []io.Writer{}
-
+	// ページの書き込み先
+	//
+	// ファイルと pipe の両方に書く。ファイルへの書き込みが成功した後に pipe への書き込みが
+	// 失敗した場合、ファイルにはページが丸ごと残っている。この場合に書き込みを失敗として
+	// OggWriter に伝えると、最後のページの記録が取り消され、EOS のページが書かれないまま
+	// ファイルにページが残る。次の試行のページは、EOS の無いページの後ろに続くことになる。
+	// そのため、ファイルへの書き込みが成功していれば、pipe への書き込みが失敗しても
+	// OggWriter には成功として伝え、pipe の失敗は書き込みの goroutine に別に伝える。
+	var pageWriter io.Writer
+	var pipeWriteFailed error
 	if oggFile != nil {
-		writers = append(writers, oggFile)
+		pageWriter = &oggPageWriter{file: oggFile, pipe: oggWriter, pipeErr: &pipeWriteFailed}
+	} else {
+		pageWriter = oggWriter
 	}
-	writers = append(writers, oggWriter)
-
-	multiWriter := io.MultiWriter(writers...)
 
 	// 最後のページを EOS に書き直す処理
 	//
@@ -808,7 +815,7 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 
 	go func() {
 		defer close(writerDone)
-		o, err := NewWithoutHeader(multiWriter, sampleRate, channelCount)
+		o, err := NewWithoutHeader(pageWriter, sampleRate, channelCount)
 		if err != nil {
 			oggWriter.CloseWithError(err)
 			return
@@ -878,9 +885,17 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 				oggWriter.CloseWithError(err)
 				return
 			}
+			if pipeWriteFailed != nil {
+				oggWriter.CloseWithError(pipeWriteFailed)
+				return
+			}
 
 			if err := o.Write(&opusPacket); err != nil {
 				oggWriter.CloseWithError(err)
+				return
+			}
+			if pipeWriteFailed != nil {
+				oggWriter.CloseWithError(pipeWriteFailed)
 				return
 			}
 		}
@@ -916,11 +931,44 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 					oggWriter.CloseWithError(err)
 					return
 				}
+				if pipeWriteFailed != nil {
+					oggWriter.CloseWithError(pipeWriteFailed)
+					return
+				}
 			}
 		}
 	}()
 
 	return oggReader, release, nil
+}
+
+// oggPageWriter は、ファイルと pipe の両方にページを書く writer
+//
+// ファイルへの書き込みが成功した後に pipe への書き込みが失敗した場合、ファイルには
+// ページが丸ごと残っている。OggWriter には成功として伝え、pipe の失敗は pipeErr に
+// 記録する。ファイルへの書き込みが失敗した場合は、そのエラーを OggWriter に伝える。
+type oggPageWriter struct {
+	// file は、ページを書くファイル
+	file *os.File
+	// pipe は、ページを書く pipe
+	pipe io.Writer
+	// pipeErr は、pipe への書き込みの失敗を記録する先
+	pipeErr *error
+}
+
+// Write は、ページをファイルと pipe に順に書き、OggWriter に返すエラーを決める
+func (w *oggPageWriter) Write(p []byte) (int, error) {
+	// ファイルへの書き込みが失敗した場合は、書き込みの失敗として扱う
+	if _, err := w.file.Write(p); err != nil {
+		return 0, err
+	}
+
+	// ファイルにはページが丸ごと書けている
+	// pipe への書き込みが失敗しても、OggWriter には成功として伝える
+	if _, err := w.pipe.Write(p); err != nil {
+		*w.pipeErr = err
+	}
+	return len(p), nil
 }
 
 // opus データを格納する構造体

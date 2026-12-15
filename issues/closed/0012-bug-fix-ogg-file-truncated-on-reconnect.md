@@ -128,6 +128,9 @@
 - `handler.go` の EOS 書き直し
   - 最後に書き込みに成功したページの値 (`oggPage`) を試行ごとに記録し、`writeEndOfStreamPage` で `WriteAt` により EOS を立てて書き直す。書き直す前に、記録した位置のページが記録したページと一致することを確認し、一致しない場合はページを壊さずにエラーにする。
   - 書き直した後は書き込みの位置をページの末尾へ戻し、次の試行が続きのページを書けるようにする。
+- `handler.go` のページの書き込み (`oggPageWriter`)
+  - `io.MultiWriter` では、ファイルへの書き込みが成功した後に pipe への書き込みが失敗すると、`OggWriter` が書き込みの失敗を受け取り、最後のページの記録を取り消す。その場合、EOS のページが書かれないままファイルにページが残り、次の試行のページがその後に続く。
+  - そのため、ファイルと pipe への書き込みを分けて扱う。ファイルへの書き込みが成功していれば、pipe への書き込みが失敗しても `OggWriter` には成功として伝え、pipe の失敗は書き込みの goroutine に別に伝えて試行を終える。ファイルへの書き込みが失敗した場合は、これまでどおり `OggWriter` にエラーを伝える。
 - `opus2ogg` と `Handle`
   - `opus2ogg` は `release` を返す。`release` は pipe の書き手を閉じ、音声を書き込む goroutine が EOS の書き直しまで終わるのを待つ。`release` を待たずに次の試行が書き始めると、同じファイルに書きかけのページが残る。
   - `AmazonTranscribeV2Handler.Handle` と `SpeechToTextHandler.Handle` は、`Start` に成功した場合は `release` を返したまま戻る (`Handle` が戻った時点では `release` を呼ばない)。`Start` に失敗した場合だけ、`release` を呼んでから戻る。
@@ -143,6 +146,7 @@
   - `TestCreateSpeechHandlerKeepsAudioOnReconnect` (`ogg_file_reconnect_test.go`) を追加した。同じ sora-session-id と sora-connection-id で `createSpeechHandler` を 2 回通し、1 回目の音声が残ることと、リクエストの終了後にファイルのディスクリプタが閉じられていることを確認する。
   - `TestCreateSpeechHandlerKeepsStreamingAfterHandleReturns` (`handler_handle_test.go`) を追加した。成功した `Handle` が戻った後に `release` が呼ばれず、音声を読み続けられることと、リクエストの終了時に `release` が呼ばれることを確認する。
   - `TestOpenOggFileSerializesSameFile`、`TestOpenOggFileDifferentFilesDoNotWait`、`TestOpenOggFileConcurrentRequestsDoNotInterleave` (`ogg_file_lock_test.go`) を追加した。同じファイル名のリクエストが重なったときの排他と、ページが混ざらないことを確認する。
+  - `TestOggFileOutputWritesEOSAfterPipeFailure` (`ogg_file_close_test.go`) を追加した。ファイルへの書き込みが成功した後に pipe への書き込みが失敗した場合でも、最後のページが EOS になることを確認する。
 - 変更したこと (実装の途中で追加したもの)
   - 同じファイル名のリクエストが重なると、別々に開いたファイルに互いのページが書き込まれ、ページが混ざる。そのため、`lockOggFile` でファイルのパスごとに排他し、`openOggFile` は排他を取ってからファイルを開き、閉じるときに排他を解く。
 - 確認したこと
@@ -151,3 +155,4 @@
   - `release` が書き込みの goroutine を待たない退行を入れると同テストが失敗する。
   - ファイルを切り詰める退行を入れると `TestCreateSpeechHandlerKeepsAudioOnReconnect` が失敗する。
   - 排他を外す退行を入れると `TestOpenOggFileSerializesSameFile` と `TestOpenOggFileConcurrentRequestsDoNotInterleave` が失敗する。
+  - pipe の失敗を `OggWriter` に伝える退行を入れると `TestOggFileOutputWritesEOSAfterPipeFailure` が失敗する。

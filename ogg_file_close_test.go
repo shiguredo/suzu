@@ -702,3 +702,50 @@ func TestOggWriterPageWriteFailureDoesNotOverwrite(t *testing.T) {
 		assert.Equal(t, "OpusTags", string(pages[1].Payload[:8]), "コメントヘッダー")
 	})
 }
+
+// TestOggFileOutputWritesEOSAfterPipeFailure は、ファイルへの書き込みが成功した後に
+// pipe への書き込みが失敗した場合でも、最後のページが EOS になって保存されることを確認する
+//
+// 読み手がいらない音声を書くと、io.MultiWriter でファイルへの書き込みは成功した後に
+// pipe への書き込みが失敗する。書き込みの失敗として OggWriter に伝えれば、最後のページの
+// 記録が取り消され、EOS のページが書かれないまま、ファイルにページが残る。
+// 次の試行のページは、EOS の無いページの後ろに続くことになる。
+func TestOggFileOutputWritesEOSAfterPipeFailure(t *testing.T) {
+	oggDir := t.TempDir()
+	header := soraHeader{
+		SoraChannelID:    "ogg-test",
+		SoraSessionID:    "PIPEFAILURE0000000000001",
+		SoraConnectionID: "PIPEFAILURE0000000000001",
+	}
+	path := oggFilePathForCloseTest(t, oggDir, header)
+
+	oggFile, closeOggFile, err := openOggFile(path)
+	require.NoError(t, err, "Ogg ファイルの作成")
+	defer closeOggFile()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opusCh := make(chan opus)
+
+	reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, oggFile, header)
+	require.NoError(t, err, "opus2ogg")
+
+	// 読み手を閉じて、pipe への書き込みが失敗するようにする
+	reader.Close()
+
+	// 音声を 1 つ送って、ファイルにはページが書かれるようにする
+	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+	close(opusCh)
+
+	release()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err, "Ogg ファイルの読み込み")
+	pages, err := parseOggPagesForCloseTest(data)
+	require.NoError(t, err, "Ogg ページの分割")
+	require.NotEmpty(t, pages, "Ogg のページ")
+
+	// 最後のページが EOS になっている
+	last := pages[len(pages)-1]
+	assert.NotZero(t, last.HeaderType&pageHeaderTypeEndOfStream, "最後のページの EOS")
+}
