@@ -130,7 +130,8 @@
   - 書き直した後は書き込みの位置をページの末尾へ戻し、次の試行が続きのページを書けるようにする。
 - `opus2ogg` と `Handle`
   - `opus2ogg` は `release` を返す。`release` は pipe の書き手を閉じ、音声を書き込む goroutine が EOS の書き直しまで終わるのを待つ。`release` を待たずに次の試行が書き始めると、同じファイルに書きかけのページが残る。
-  - `AmazonTranscribeV2Handler.Handle` と `SpeechToTextHandler.Handle` は、戻る前に `release` を呼ぶ。これにより、次の試行が始まる前にファイルの末尾が確定する。
+  - `AmazonTranscribeV2Handler.Handle` と `SpeechToTextHandler.Handle` は、`Start` に成功した場合は `release` を返したまま戻る (`Handle` が戻った時点では `release` を呼ばない)。`Start` に失敗した場合だけ、`release` を呼んでから戻る。
+  - `createSpeechHandler` は、試行を closure にまとめ、`Handle` が返した `release` と reader を defer で後始末する。これにより、`release` は試行の終了時 (リトライする場合と、リクエストの終了時) に呼ばれ、次の試行が始まる前にファイルの末尾が確定する。
   - `serviceHandlerInterface` の `Handle` に `*os.File` の引数を追加し、4 つの実装と `ConnectErrorTestHandler` を合わせた。
 - テスト
   - `TestOggFileOutputKeepsAudioOnRetry` (`ogg_file_close_test.go`) を追加した。同じファイルを開いたまま `opus2ogg` を 2 回呼び、1 回目は切断として中断し、2 回目の音声が保存されることと、試行の後にファイルのディスクリプタが開いたままであることを確認する。
@@ -139,7 +140,14 @@
   - `TestOggFileWriting` の `invalid file name`、`no permission`、`directory does not exist` は、`oggFilePath` と `openOggFile` を直接呼ぶ形に移した。
   - `TestOggFileWriting` の `disable_ogg_file_output` は、`enable_ogg_file_output` が無効の `aws` で `createSpeechHandler` を通し、`ogg_dir` にファイルが作られないことを確認する形に置き換えた。
   - `TestOggFileOutputClosesFileDescriptor` と `TestOggFileOutputWithoutAudioDoesNotLogError` は、`createSpeechHandler` と `opus2ogg` の新しい形に合わせて書き直した。
+  - `TestCreateSpeechHandlerKeepsAudioOnReconnect` (`ogg_file_reconnect_test.go`) を追加した。同じ sora-session-id と sora-connection-id で `createSpeechHandler` を 2 回通し、1 回目の音声が残ることと、リクエストの終了後にファイルのディスクリプタが閉じられていることを確認する。
+  - `TestCreateSpeechHandlerKeepsStreamingAfterHandleReturns` (`handler_handle_test.go`) を追加した。成功した `Handle` が戻った後に `release` が呼ばれず、音声を読み続けられることと、リクエストの終了時に `release` が呼ばれることを確認する。
+  - `TestOpenOggFileSerializesSameFile`、`TestOpenOggFileDifferentFilesDoNotWait`、`TestOpenOggFileConcurrentRequestsDoNotInterleave` (`ogg_file_lock_test.go`) を追加した。同じファイル名のリクエストが重なったときの排他と、ページが混ざらないことを確認する。
+- 変更したこと (実装の途中で追加したもの)
+  - 同じファイル名のリクエストが重なると、別々に開いたファイルに互いのページが書き込まれ、ページが混ざる。そのため、`lockOggFile` でファイルのパスごとに排他し、`openOggFile` は排他を取ってからファイルを開き、閉じるときに排他を解く。
 - 確認したこと
   - `go test -race` がすべて通る。
   - `OggWriter` にファイルを渡す退行を入れると `TestOggFileOutputKeepsAudioOnRetry` が失敗する。
   - `release` が書き込みの goroutine を待たない退行を入れると同テストが失敗する。
+  - ファイルを切り詰める退行を入れると `TestCreateSpeechHandlerKeepsAudioOnReconnect` が失敗する。
+  - 排他を外す退行を入れると `TestOpenOggFileSerializesSameFile` と `TestOpenOggFileConcurrentRequestsDoNotInterleave` が失敗する。
