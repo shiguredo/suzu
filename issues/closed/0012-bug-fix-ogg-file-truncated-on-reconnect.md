@@ -117,6 +117,7 @@
 
 - `handler.go`
   - `createSpeechHandler` は、リクエストの中で Ogg ファイルを 1 回だけ開く。`oggFilePath` によるファイル名の検証は開くかどうかによらず行い、`enable_ogg_file_output` が有効で、かつ音声を Ogg に変換するサービス (`aws`、`awsv2`、`gcp`) のときだけ `openOggFile` で開く。試行のループの外で開いたファイルを、リトライしても開き直さずに使い続ける。
+  - ファイル名の検証を常に行うため、`enable_ogg_file_output` が無効のときや、`test` と `dump` でも、`sora-session-id` と `sora-connection-id` にパスの区切り文字や `".."` を含むリクエストは 500 を返す (以前は出力が有効な `opus2ogg` だけが検証していた)。
   - `openOggFile` は、`os.Create` ではなく `os.OpenFile` に `os.O_RDWR` と `os.O_CREATE` を指定して開き、`Seek(0, io.SeekEnd)` で末尾へ移動する。`O_APPEND` は付けない。`O_RDWR` にするのは、EOS のページの書き直しで `ReadAt` を使うためである。
   - ファイルを閉じるのは `createSpeechHandler` の defer の 1 箇所だけとする。
   - `opus2ogg` は、受け取ったファイルを書くだけで、開き直しも閉じもしない。
