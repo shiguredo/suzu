@@ -174,6 +174,38 @@ func waitUntilLastPageIsEOSForCloseTest(t *testing.T, path string) []oggPageForC
 	return nil
 }
 
+// waitUntilOggPageCountForCloseTest は、Ogg ファイルに指定した数のページが書かれるまで待つ
+//
+// 音声を送った後にページが書かれたことを、時間の経過ではなく、ファイルの内容で確認するために使う。
+// 書かれるまでに時間がかかる場合もあるため、時間で待つのではなく、ページが揃うまで待つ。
+func waitUntilOggPageCountForCloseTest(t *testing.T, path string, count int) []oggPageForCloseTest {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		// 書き込みの途中の場合、ページとして解釈できないことがある
+		data, err := os.ReadFile(path)
+		if err != nil {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+
+		pages, err := parseOggPagesForCloseTest(data)
+		if err != nil {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+
+		if len(pages) >= count {
+			return pages
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("Ogg ファイルのページが %d 枚にならなかった: %s", count, path)
+	return nil
+}
+
 // serveSpeechHandlerWithOggFileForCloseTest は、Ogg ファイルの出力を有効にした
 // createSpeechHandler を起動し、音声を送らずにリクエストのボディを終える
 //
@@ -273,7 +305,12 @@ func TestOggFileOutputKeepsAudioOnRetry(t *testing.T) {
 	}()
 
 	firstCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
-	time.Sleep(50 * time.Millisecond)
+
+	// 音声のページが書かれるまで待つ
+	//
+	// 音声を送った後にページが書かれたことを確かめてから、ctx を終了させて中断する。
+	// 書き込まれる前に中断すると、音声が保存される経路を通らない。
+	waitUntilOggPageCountForCloseTest(t, oggFilePathForCloseTest(t, oggDir, header), 3)
 
 	// 外部サービスから切断された試行として、ctx を終了させて中断する
 	//
@@ -522,7 +559,6 @@ func TestOggFileOutputWithoutAudioDoesNotLogError(t *testing.T) {
 	reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, f, header)
 	require.NoError(t, err, "opus2ogg")
 	defer reader.Close()
-	defer release()
 
 	// reader を読み捨てると、opus2ogg の goroutine が終了する
 	readLoopDone := make(chan struct{})
@@ -543,9 +579,11 @@ func TestOggFileOutputWithoutAudioDoesNotLogError(t *testing.T) {
 		t.Fatal("opus2ogg の goroutine が終了しなかった")
 	}
 
-	// goroutine が終了しても、その最後のログの書き込みは並行して進む
-	// ログが記録される余地のある短い時間だけ待ってから確認する
-	time.Sleep(50 * time.Millisecond)
+	// release を呼んで、書き込みの goroutine が OggWriter.Close まで終わるのを待つ
+	//
+	// release を defer のままにすると、reader を読み捨てた時点で読み取りの goroutine が
+	// 終わり、OggWriter.Close のログより前に、エラーのログの確認が通ってしまう。
+	release()
 
 	// エラーのログが出ていないことを確認する
 	//

@@ -107,7 +107,7 @@
   - `directory does not exist` (`os.ErrNotExist` を確認する)
   - `disable_ogg_file_output` (ファイルが作られないことを確認する)
   - パス検証の検証が消えないことを優先し、`createSpeechHandler` 経由で確認できるものはそちらへ移す。
-  - 実際の対応: `invalid file name`、`no permission`、`directory does not exist` は `oggFilePath` と `openOggFile` を直接呼ぶ形に移した。`disable_ogg_file_output` は、ファイルを作らないことの確認が `TestServerOggFileOutputForServices` と重複するため削除した。
+  - 実際の対応: `invalid file name`、`no permission`、`directory does not exist` は `oggFilePath` と `openOggFile` を直接呼ぶ形に移した。`disable_ogg_file_output` は、`enable_ogg_file_output` が無効の `aws` で `createSpeechHandler` を通し、`ogg_dir` にファイルが作られないことを確認する形に置き換えた。
 - `issues/0021-bug-fix-ogg-file-descriptor-leak.md` の `OggWriter.Close` の変更を前提にする。`0021` は完了済み (`Deps-Closed` に含む)。
 - `OggWriter.Close` は、この issue で `lastPage` の分岐だけを追加する。`0021` で入れた EOS のページの書き直しと `fd.Close()` の処理は変えない。
 - `issues/0060-bug-fix-detect-client-disconnect-while-connecting.md` (完了済み) の変更後の `createSpeechHandler` に対して実装する。
@@ -137,7 +137,7 @@
   - `TestOggFileOutputAppendsToExistingFile` を追加し、既存のファイルを切り詰めずに末尾から書くことを確認する。
   - `TestServerOggFileOutputForServices` (`server_test.go`) を追加し、`test` と `dump` ではファイルを作らず、`aws`、`awsv2`、`gcp` では作ることを確認する。
   - `TestOggFileWriting` の `invalid file name`、`no permission`、`directory does not exist` は、`oggFilePath` と `openOggFile` を直接呼ぶ形に移した。
-  - `TestOggFileWriting` の `disable_ogg_file_output` は、`opus2ogg` がファイルを開かなくなったため確認する内容が無くなり、`TestServerOggFileOutputForServices` と重複するため削除した。
+  - `TestOggFileWriting` の `disable_ogg_file_output` は、`enable_ogg_file_output` が無効の `aws` で `createSpeechHandler` を通し、`ogg_dir` にファイルが作られないことを確認する形に置き換えた。
   - `TestOggFileOutputClosesFileDescriptor` と `TestOggFileOutputWithoutAudioDoesNotLogError` は、`createSpeechHandler` と `opus2ogg` の新しい形に合わせて書き直した。
 - 確認したこと
   - `go test -race` がすべて通る。
