@@ -616,6 +616,7 @@ func containsPathSeparatorOrParentDir(value string) bool {
 //
 // test と dump は音声を Ogg に変換しないため対象外とする。
 // awsv2 は aws と同じ Amazon Transcribe のハンドラーに登録されているため対象に含める。
+// isDisconnectDetectTarget とは別の判定であり、対象の集合も異なる。
 func isOggFileOutputTarget(serviceType string) bool {
 	switch serviceType {
 	case "aws", "awsv2", "gcp":
@@ -1052,14 +1053,8 @@ func writeEndOfStreamPage(f *os.File, page oggPage) error {
 // 外部サービスへ音声を送るサービスだけを対象とする。dump と test は、受信した音声を
 // 結果として返すサービスであり、クライアントが音声の送信を終えてボディが終わるのが
 // 正常な終わり方である。切断として打ち切ると、結果を返せなくなる。
-// awsv2 は aws と同じ Amazon Transcribe のハンドラーであるため対象に含める。
 func isDisconnectDetectTarget(serviceType string) bool {
-	switch serviceType {
-	case "aws", "awsv2", "gcp":
-		return true
-	default:
-		return false
-	}
+	return serviceType == "aws" || serviceType == "gcp"
 }
 
 // disconnect は、クライアントの切断の検出結果を 1 回だけ確定させる
