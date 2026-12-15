@@ -135,26 +135,6 @@ func isFileOpenForCloseTest(t *testing.T, path string) bool {
 	return false
 }
 
-// waitUntilFileClosedForCloseTest は、指定したファイルのファイルディスクリプタが
-// 閉じられるまで待つ
-//
-// このプロセスのファイルディスクリプタだけを見るため、他のプロセスの影響は受けない。
-// OggWriter.Close は別の goroutine で動くため、閉じられるまで待つ必要がある。
-// 待っても閉じられない場合はテストを失敗させる。閉じ損ねを検出するのが目的である。
-func waitUntilFileClosedForCloseTest(t *testing.T, path string) {
-	t.Helper()
-
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if !isFileOpenForCloseTest(t, path) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	t.Fatalf("Ogg ファイルのファイルディスクリプタが閉じられなかった: %s", path)
-}
-
 // waitUntilLastPageIsEOSForCloseTest は、Ogg ファイルの最後のページが EOS になるまで待つ
 //
 // ファイルディスクリプタの確認が直ちに終わった場合、Close がまだ EOS のページを
