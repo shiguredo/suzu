@@ -200,12 +200,15 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 			//
 			// defer は後から登録したものが先に実行される。この defer は、ctx を cancel する
 			// 上の defer や、ボディの読み込みの終了を待つ上の defer より後に登録しているため、
-			// それらより先に実行される。また、試行のループの中で登録する release と
-			// reader.Close と cancelServiceHandler の defer は、この defer より後に登録する
-			// ため、この defer より先に実行される。release は、書き込みの goroutine が
-			// EOS のページの書き直しを終えるまで待つ。そのため、この Close が実行される
-			// 時点では書き込みは終わっている。ここでの Close は、音声を 1 ページも
-			// 書かなかった場合 (試行が 1 回も行われなかった場合など) も含めて必ず行う。
+			// それらより先に実行される。
+			//
+			// release と reader.Close と cancelServiceHandler は、試行の closure の defer であり、
+			// この defer とは別の関数に登録している。試行の closure が戻るときに、そちらの defer が
+			// 実行される。そのあとで createSpeechHandler が戻り、この defer が実行される。
+			// release は、書き込みの goroutine が EOS のページの書き直しを終えるまで待つ。
+			// そのため、この Close が実行される時点では書き込みは終わっている。
+			// ここでの Close は、音声を 1 ページも書かなかった場合 (試行が 1 回も
+			// 行われなかった場合など) も含めて必ず行う。
 			defer closeOggFile()
 		}
 
