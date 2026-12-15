@@ -75,7 +75,7 @@ func (h *PacketDumpHandler) IsRetryTarget(any) bool {
 // Handle は受信した音声をダンプして結果として返す
 //
 // dump は音声を Ogg に変換しないため、Ogg ファイルの保存先は使わない。
-func (h *PacketDumpHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, _ soraHeader) (*io.PipeReader, error) {
+func (h *PacketDumpHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, _ soraHeader) (*io.PipeReader, func(), error) {
 	c := h.Config
 	filename := c.DumpFile
 	channelID := h.ChannelID
@@ -129,5 +129,5 @@ func (h *PacketDumpHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.
 		}
 	}()
 
-	return r, nil
+	return r, nil, nil
 }

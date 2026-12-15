@@ -28,9 +28,14 @@ type serviceHandlerInterface interface {
 	// 使わなくてよい。
 	//
 	// opus2ogg は、試行をまたいで同じファイルに書き続けられるよう、OggWriter にはファイルを
-	// 渡さない。戻り値の release を、この試行の書き込みの goroutine が終わるまで待ってから
-	// Handle を戻すこと。次の試行が始まる前に、最後のページの書き直しを終える必要がある。
-	Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, error)
+	// 渡さない。opus2ogg が返す release は、そのまま createSpeechHandler に渡す。createSpeechHandler が、
+	// この試行が終わった時点 (リトライする場合、およびリクエストの終了時) に release を呼び、
+	// 書き込みの goroutine が EOS のページの書き直しを終えるまで待つ。
+	//
+	// 成功して接続を保ったまま Handle が戻る場合は、reader を送信の goroutine に渡したままにする。
+	// Handle が戻った時点で release を呼ぶと、セッションの途中で音声の送信が止まる。
+	// 戻り値の release が nil の場合 (音声を Ogg に変換しない場合や、接続に失敗した場合) は何もしない。
+	Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, func(), error)
 	UpdateRetryCount() int
 	GetRetryCount() int
 	ResetRetryCount() int

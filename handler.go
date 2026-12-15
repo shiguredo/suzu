@@ -280,285 +280,305 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// サーバへの接続・結果の送信処理
 		// サーバへの再接続が期待できる限りは、再接続を試みる
 		for {
-			zlog.Info().
-				Str("channel_id", h.SoraChannelID).
-				Str("connection_id", h.SoraConnectionID).
-				Int("retry_count", serviceHandler.GetRetryCount()).
-				Msg("NEW-REQUEST")
-
-			// リトライ時にこれ以降の処理のみを cancel する
-			serviceHandlerCtx, cancelServiceHandler := context.WithCancel(ctx)
-			defer cancelServiceHandler()
-
-			// Ogg ファイルは試行ごとには開き直さず、同じファイルを使い続ける
-			reader, err := serviceHandler.Handle(serviceHandlerCtx, opusCh, oggFile, h)
-			if err != nil {
-				// クライアントの切断が確定している場合は、Handle の戻り値ではなく切断として終了する
-				//
-				// 切断で cancel した場合、Handle が返すエラーはキャンセル由来に変わるため、
-				// そのまま分類すると実行順で結果がぶれる。また、クライアントはすでに接続を
-				// 切っているため、応答を返す先も、外部サービスへ再接続して送る音声もない。
-				//
-				// io.EOF は音声の送信の正常な終わりであり、切断ではないため対象外とする
-				// この場合の Handle の戻り値は、これまでどおり分類する
-				// EOF は確定させないため、ここでの確認は保険として残す
-				if disconnected, cause := dc.result(); disconnected && !errors.Is(cause, io.EOF) {
-					zlog.Debug().
-						Err(cause).
-						Str("channel_id", h.SoraChannelID).
-						Str("connection_id", h.SoraConnectionID).
-						Msg("CLIENT-DISCONNECTED")
-					w.WriteHeader(http.StatusOK)
-					return nil
-				}
-
-				// EOF の場合は、クライアントとの接続が切れたため終了
-				if errors.Is(err, io.EOF) {
-					w.WriteHeader(http.StatusOK)
-					return nil
-				}
-
-				// StopAudioStreaming API を実行せずに接続が切れた場合など
-				if errors.Is(err, context.Canceled) {
-					w.WriteHeader(http.StatusOK)
-					return nil
-				}
-
-				zlog.Error().
-					Err(err).
+			// 1 回の試行を実行する
+			//
+			// 試行が終わった時点 (リトライする場合と、リクエストの終了時) に、Handle が返した
+			// release を呼び、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。
+			// 次の試行が同じファイルに書き始める前に、ファイルの末尾を確定させる必要がある。
+			//
+			// 戻り値が true の場合は、同じリクエストの中で接続し直して試行を繰り返す。
+			// false の場合は、戻り値の error を createSpeechHandler の戻り値として返す。
+			retry, resultErr := func() (bool, error) {
+				zlog.Info().
 					Str("channel_id", h.SoraChannelID).
 					Str("connection_id", h.SoraConnectionID).
-					Send()
+					Int("retry_count", serviceHandler.GetRetryCount()).
+					Msg("NEW-REQUEST")
 
-				if err, ok := err.(*SuzuError); ok {
-					if err.IsRetry() {
-						if s.config.MaxRetry > serviceHandler.GetRetryCount() {
-							serviceHandler.UpdateRetryCount()
+				// リトライ時にこれ以降の処理のみを cancel する
+				serviceHandlerCtx, cancelServiceHandler := context.WithCancel(ctx)
+				defer cancelServiceHandler()
 
-							// リトライ対象のエラーのため、クライアントとの接続は切らずにリトライする
-							retryTimer := time.NewTimer(time.Duration(s.config.RetryIntervalMs) * time.Millisecond)
-
-						retry:
-							select {
-							case <-retryTimer.C:
-								zlog.Debug().
-									Err(err).
-									Str("channel_id", h.SoraChannelID).
-									Str("connection_id", h.SoraConnectionID).
-									Msg("retry")
-								// Handle がエラーを返した場合、戻り値の reader は nil であり閉じるリソースはない
-								// 外部サービスとの接続に成功した後に切断されて再接続する分岐の reader.Close() は、接続に成功した reader を閉じているため必要
-								cancelServiceHandler()
-								continue
-							case _, ok := <-opusCh:
-								if ok {
-									// channel が閉じるか、または、リトライのタイマーが発火するまで繰り返す
-									goto retry
-								}
-								retryTimer.Stop()
-								zlog.Debug().
-									Err(err).
-									Str("channel_id", h.SoraChannelID).
-									Str("connection_id", h.SoraConnectionID).
-									Msg("retry interrupted")
-								// リトライする前にクライアントとの接続でエラーが発生した場合は終了する
-								return fmt.Errorf("%s", "retry interrupted")
-							}
-						}
-					}
-					// SuzuError の場合はその Status Code を返す
-					statusCode := err.Code
-					// Status Code として不正な値が設定されている場合は 500 にする
-					// 許容する範囲は 3 桁の整数とする（net/http の許容範囲）
-					if statusCode < 100 || statusCode > 999 {
-						zlog.Error().
-							Int("status_code", statusCode).
-							Str("channel_id", h.SoraChannelID).
-							Str("connection_id", h.SoraConnectionID).
-							Msg("INVALID-STATUS-CODE")
-						statusCode = http.StatusInternalServerError
-					}
-					// 外部サービスとの接続成功後に切断されて再接続した場合はヘッダーを送信済みのため、
-					// この WriteHeader は無視されて 200 のまま終了する
-					// エラーを返さないため、この場合の原因はアクセスログの error には出力されず、上の error レベルのログでだけ確認できる
-					w.WriteHeader(statusCode)
-					return nil
+				// Ogg ファイルは試行ごとには開き直さず、同じファイルを使い続ける
+				reader, release, err := serviceHandler.Handle(serviceHandlerCtx, opusCh, oggFile, h)
+				if release != nil {
+					defer release()
 				}
-
-				// SuzuConfError の場合は、設定不備等で復帰が困難な場合を想定しているため、
-				// type: error のエラーメッセージをクライアントに返して、リトライ対象から外す
-				var suzuConfErr *SuzuConfError
-				if errors.As(err, &suzuConfErr) {
-					errMessage, err := json.Marshal(NewSuzuErrorResponse(suzuConfErr))
-					if err != nil {
-						zlog.Error().
-							Err(err).
-							Str("channel_id", h.SoraChannelID).
-							Str("connection_id", h.SoraConnectionID).
-							Send()
-						return err
-					}
-
-					// 切断前にクライアントに type: error のエラーメッセージを返す
-					if _, err := w.Write(errMessage); err != nil {
-						zlog.Error().
-							Err(err).
-							Str("channel_id", h.SoraChannelID).
-							Str("connection_id", h.SoraConnectionID).
-							Send()
-						return err
-					}
-					flushResponse(w, h)
+				if reader != nil {
+					defer reader.Close()
 				}
-
-				// SuzuError 以外の場合は、原因をアクセスログの error に残すためにエラーをそのまま返す
-				// ヘッダー未送信ならアダプターが 500 に変換する
-				// SuzuConfError の場合と、外部サービスとの接続成功後に切断されて再接続した場合はヘッダーを送信済みのため、200 のまま終了する
-				return err
-			}
-			defer reader.Close()
-			// 外部サービスへの接続成功後にヘッダを送信する
-			flushResponse(w, h)
-
-			for {
-				buf := make([]byte, FrameSize)
-				n, err := reader.Read(buf)
 				if err != nil {
+					// クライアントの切断が確定している場合は、Handle の戻り値ではなく切断として終了する
+					//
+					// 切断で cancel した場合、Handle が返すエラーはキャンセル由来に変わるため、
+					// そのまま分類すると実行順で結果がぶれる。また、クライアントはすでに接続を
+					// 切っているため、応答を返す先も、外部サービスへ再接続して送る音声もない。
+					//
+					// io.EOF は音声の送信の正常な終わりであり、切断ではないため対象外とする
+					// この場合の Handle の戻り値は、これまでどおり分類する
+					// EOF は確定させないため、ここでの確認は保険として残す
+					if disconnected, cause := dc.result(); disconnected && !errors.Is(cause, io.EOF) {
+						zlog.Debug().
+							Err(cause).
+							Str("channel_id", h.SoraChannelID).
+							Str("connection_id", h.SoraConnectionID).
+							Msg("CLIENT-DISCONNECTED")
+						w.WriteHeader(http.StatusOK)
+						return false, nil
+					}
+
+					// EOF の場合は、クライアントとの接続が切れたため終了
 					if errors.Is(err, io.EOF) {
 						w.WriteHeader(http.StatusOK)
-						return nil
-					} else if strings.Contains(err.Error(), "client disconnected") {
-						// http.http2errClientDisconnected を使用したエラーの場合は、クライアントから切断されたため終了
-						// TODO: エラーレベルを見直す
-						zlog.Error().
-							Err(err).
-							Str("channel_id", h.SoraChannelID).
-							Str("connection_id", h.SoraConnectionID).
-							Send()
-						return err
-					} else if errors.Is(err, ErrServerDisconnected) {
-						errs := err.(interface{ Unwrap() []error }).Unwrap()
-						// 元の err を取得する
-						err := errs[0]
+						return false, nil
+					}
 
-						if s.config.MaxRetry < 1 {
-							// サーバから切断されたが再接続させない設定の場合
+					// StopAudioStreaming API を実行せずに接続が切れた場合など
+					if errors.Is(err, context.Canceled) {
+						w.WriteHeader(http.StatusOK)
+						return false, nil
+					}
+
+					zlog.Error().
+						Err(err).
+						Str("channel_id", h.SoraChannelID).
+						Str("connection_id", h.SoraConnectionID).
+						Send()
+
+					if err, ok := err.(*SuzuError); ok {
+						if err.IsRetry() {
+							if s.config.MaxRetry > serviceHandler.GetRetryCount() {
+								serviceHandler.UpdateRetryCount()
+
+								// リトライ対象のエラーのため、クライアントとの接続は切らずにリトライする
+								retryTimer := time.NewTimer(time.Duration(s.config.RetryIntervalMs) * time.Millisecond)
+
+							retry:
+								select {
+								case <-retryTimer.C:
+									zlog.Debug().
+										Err(err).
+										Str("channel_id", h.SoraChannelID).
+										Str("connection_id", h.SoraConnectionID).
+										Msg("retry")
+									// Handle がエラーを返した場合、戻り値の reader は nil であり閉じるリソースはない
+									// 外部サービスとの接続に成功した後に切断されて再接続する分岐の reader.Close() は、接続に成功した reader を閉じているため必要
+									cancelServiceHandler()
+									return true, nil
+								case _, ok := <-opusCh:
+									if ok {
+										// channel が閉じるか、または、リトライのタイマーが発火するまで繰り返す
+										goto retry
+									}
+									retryTimer.Stop()
+									zlog.Debug().
+										Err(err).
+										Str("channel_id", h.SoraChannelID).
+										Str("connection_id", h.SoraConnectionID).
+										Msg("retry interrupted")
+									// リトライする前にクライアントとの接続でエラーが発生した場合は終了する
+									return false, fmt.Errorf("%s", "retry interrupted")
+								}
+							}
+						}
+						// SuzuError の場合はその Status Code を返す
+						statusCode := err.Code
+						// Status Code として不正な値が設定されている場合は 500 にする
+						// 許容する範囲は 3 桁の整数とする（net/http の許容範囲）
+						if statusCode < 100 || statusCode > 999 {
 							zlog.Error().
-								Err(ErrServerDisconnected).
-								Err(err).
+								Int("status_code", statusCode).
 								Str("channel_id", h.SoraChannelID).
 								Str("connection_id", h.SoraConnectionID).
-								Send()
-
-							errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
-							if err != nil {
-								zlog.Error().
-									Err(err).
-									Str("channel_id", h.SoraChannelID).
-									Str("connection_id", h.SoraConnectionID).
-									Send()
-								return err
-							}
-
-							if _, err := w.Write(errMessage); err != nil {
-								zlog.Error().
-									Err(err).
-									Str("channel_id", h.SoraChannelID).
-									Str("connection_id", h.SoraConnectionID).
-									Send()
-								return err
-							}
-							flushResponse(w, h)
-							return ErrServerDisconnected
+								Msg("INVALID-STATUS-CODE")
+							statusCode = http.StatusInternalServerError
 						}
+						// 外部サービスとの接続成功後に切断されて再接続した場合はヘッダーを送信済みのため、
+						// この WriteHeader は無視されて 200 のまま終了する
+						// エラーを返さないため、この場合の原因はアクセスログの error には出力されず、上の error レベルのログでだけ確認できる
+						w.WriteHeader(statusCode)
+						return false, nil
+					}
 
-						if s.config.MaxRetry > serviceHandler.GetRetryCount() {
-							// サーバから切断されたが再度接続できる可能性があるため、接続を試みる
-
-							serviceHandler.UpdateRetryCount()
-
-							// TODO: 必要な場合は連続のリトライを避けるために少し待つ処理を追加する
-							reader.Close()
-							cancelServiceHandler()
-							break
-						} else {
-							zlog.Error().
-								Err(err).
-								Str("channel_id", h.SoraChannelID).
-								Str("connection_id", h.SoraConnectionID).
-								Send()
-
-							errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
-							if err != nil {
-								zlog.Error().
-									Err(err).
-									Str("channel_id", h.SoraChannelID).
-									Str("connection_id", h.SoraConnectionID).
-									Send()
-								return err
-							}
-
-							if _, err := w.Write(errMessage); err != nil {
-								zlog.Error().
-									Err(err).
-									Str("channel_id", h.SoraChannelID).
-									Str("connection_id", h.SoraConnectionID).
-									Send()
-								return err
-							}
-							flushResponse(w, h)
-
-							// max_retry を超えた場合は終了
-							w.WriteHeader(http.StatusOK)
-							return nil
-						}
-					} else {
-						zlog.Debug().
-							Err(err).
-							Str("channel_id", h.SoraChannelID).
-							Str("connection_id", h.SoraConnectionID).
-							Send()
-
-						orgErr := err
-
-						// サーバから切断されたが再度の接続が期待できないため type: error のエラーメッセージをクライアントに送信する
-						errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
+					// SuzuConfError の場合は、設定不備等で復帰が困難な場合を想定しているため、
+					// type: error のエラーメッセージをクライアントに返して、リトライ対象から外す
+					var suzuConfErr *SuzuConfError
+					if errors.As(err, &suzuConfErr) {
+						errMessage, err := json.Marshal(NewSuzuErrorResponse(suzuConfErr))
 						if err != nil {
 							zlog.Error().
 								Err(err).
 								Str("channel_id", h.SoraChannelID).
 								Str("connection_id", h.SoraConnectionID).
 								Send()
-							return err
+							return false, err
 						}
 
+						// 切断前にクライアントに type: error のエラーメッセージを返す
 						if _, err := w.Write(errMessage); err != nil {
 							zlog.Error().
 								Err(err).
 								Str("channel_id", h.SoraChannelID).
 								Str("connection_id", h.SoraConnectionID).
 								Send()
-							return err
+							return false, err
 						}
 						flushResponse(w, h)
+					}
 
-						return orgErr
+					// SuzuError 以外の場合は、原因をアクセスログの error に残すためにエラーをそのまま返す
+					// ヘッダー未送信ならアダプターが 500 に変換する
+					// SuzuConfError の場合と、外部サービスとの接続成功後に切断されて再接続した場合はヘッダーを送信済みのため、200 のまま終了する
+					return false, err
+				}
+				// 外部サービスへの接続成功後にヘッダを送信する
+				flushResponse(w, h)
+
+				for {
+					buf := make([]byte, FrameSize)
+					n, err := reader.Read(buf)
+					if err != nil {
+						if errors.Is(err, io.EOF) {
+							w.WriteHeader(http.StatusOK)
+							return false, nil
+						} else if strings.Contains(err.Error(), "client disconnected") {
+							// http.http2errClientDisconnected を使用したエラーの場合は、クライアントから切断されたため終了
+							// TODO: エラーレベルを見直す
+							zlog.Error().
+								Err(err).
+								Str("channel_id", h.SoraChannelID).
+								Str("connection_id", h.SoraConnectionID).
+								Send()
+							return false, err
+						} else if errors.Is(err, ErrServerDisconnected) {
+							errs := err.(interface{ Unwrap() []error }).Unwrap()
+							// 元の err を取得する
+							err := errs[0]
+
+							if s.config.MaxRetry < 1 {
+								// サーバから切断されたが再接続させない設定の場合
+								zlog.Error().
+									Err(ErrServerDisconnected).
+									Err(err).
+									Str("channel_id", h.SoraChannelID).
+									Str("connection_id", h.SoraConnectionID).
+									Send()
+
+								errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
+								if err != nil {
+									zlog.Error().
+										Err(err).
+										Str("channel_id", h.SoraChannelID).
+										Str("connection_id", h.SoraConnectionID).
+										Send()
+									return false, err
+								}
+
+								if _, err := w.Write(errMessage); err != nil {
+									zlog.Error().
+										Err(err).
+										Str("channel_id", h.SoraChannelID).
+										Str("connection_id", h.SoraConnectionID).
+										Send()
+									return false, err
+								}
+								flushResponse(w, h)
+								return false, ErrServerDisconnected
+							}
+
+							if s.config.MaxRetry > serviceHandler.GetRetryCount() {
+								// サーバから切断されたが再度接続できる可能性があるため、接続を試みる
+
+								serviceHandler.UpdateRetryCount()
+
+								// TODO: 必要な場合は連続のリトライを避けるために少し待つ処理を追加する
+								reader.Close()
+								cancelServiceHandler()
+								return true, nil
+							} else {
+								zlog.Error().
+									Err(err).
+									Str("channel_id", h.SoraChannelID).
+									Str("connection_id", h.SoraConnectionID).
+									Send()
+
+								errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
+								if err != nil {
+									zlog.Error().
+										Err(err).
+										Str("channel_id", h.SoraChannelID).
+										Str("connection_id", h.SoraConnectionID).
+										Send()
+									return false, err
+								}
+
+								if _, err := w.Write(errMessage); err != nil {
+									zlog.Error().
+										Err(err).
+										Str("channel_id", h.SoraChannelID).
+										Str("connection_id", h.SoraConnectionID).
+										Send()
+									return false, err
+								}
+								flushResponse(w, h)
+
+								// max_retry を超えた場合は終了
+								w.WriteHeader(http.StatusOK)
+								return false, nil
+							}
+						} else {
+							zlog.Debug().
+								Err(err).
+								Str("channel_id", h.SoraChannelID).
+								Str("connection_id", h.SoraConnectionID).
+								Send()
+
+							orgErr := err
+
+							// サーバから切断されたが再度の接続が期待できないため type: error のエラーメッセージをクライアントに送信する
+							errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
+							if err != nil {
+								zlog.Error().
+									Err(err).
+									Str("channel_id", h.SoraChannelID).
+									Str("connection_id", h.SoraConnectionID).
+									Send()
+								return false, err
+							}
+
+							if _, err := w.Write(errMessage); err != nil {
+								zlog.Error().
+									Err(err).
+									Str("channel_id", h.SoraChannelID).
+									Str("connection_id", h.SoraConnectionID).
+									Send()
+								return false, err
+							}
+							flushResponse(w, h)
+
+							return false, orgErr
+						}
+					}
+
+					// メッセージが空でない場合はクライアントに結果を送信する
+					if n > 0 {
+						if _, err := w.Write(buf[:n]); err != nil {
+							zlog.Error().
+								Err(err).
+								Str("channel_id", h.SoraChannelID).
+								Str("connection_id", h.SoraConnectionID).
+								Send()
+							return false, err
+						}
+						flushResponse(w, h)
 					}
 				}
-
-				// メッセージが空でない場合はクライアントに結果を送信する
-				if n > 0 {
-					if _, err := w.Write(buf[:n]); err != nil {
-						zlog.Error().
-							Err(err).
-							Str("channel_id", h.SoraChannelID).
-							Str("connection_id", h.SoraConnectionID).
-							Send()
-						return err
-					}
-					flushResponse(w, h)
-				}
+			}()
+			if retry {
+				// 同じリクエストの中で接続し直して、次の試行の音声を同じファイルに書き続ける
+				continue
 			}
+			return resultErr
 		}
 	}
 }
