@@ -46,7 +46,7 @@
 - リトライ: ファイルをリクエストごとに 1 回だけ開き、試行をまたいで書き続ける。
 - 接続し直し: 前のリクエストが残したファイルに追記する。
 
-`os.Create` は既存のファイルを長さ 0 に切り詰めるため使わない。`os.OpenFile` に `os.O_CREATE` と `os.O_RDWR` を指定し、開いた後に `Seek(0, io.SeekEnd)` で末尾へ移動する。`O_APPEND` は付けない (`OggWriter` が EOS のページを `WriteAt` で書き直すため)。`O_RDWR` にするのは、EOS のページの書き直しで `ReadAt` を使うためである (`O_WRONLY` では読み出しが `EBADF` になる)。開いた直後の書き込みの位置は先頭であるため、`Seek` は必須である。
+`os.Create` は既存のファイルを長さ 0 に切り詰めるため使わない。`os.OpenFile` に `os.O_CREATE` と `os.O_RDWR` を指定し、開いた後に `Seek(0, io.SeekEnd)` で末尾へ移動する。`O_APPEND` は付けない (`writeEndOfStreamPage` が EOS のページを `WriteAt` で書き直すため)。`O_RDWR` にするのは、EOS のページの書き直しで `ReadAt` を使うためである (`O_WRONLY` では読み出しが `EBADF` になる)。開いた直後の書き込みの位置は先頭であるため、`Seek` は必須である。
 
 ### 前提の補正
 
@@ -56,7 +56,7 @@
   - そのため、この issue では `OggWriter` に `lastPage func() error` を追加し、設定されている場合は `Close` が EOS のページの書き直しをこの関数に任せ、ファイルを閉じないようにする。ファイルを閉じる責務は `createSpeechHandler` が持つ。
   - あわせて、共有されたファイルに書き直すページを作れるよう、`createEndOfStreamPage` を追加する。
   - `0021` の変更で `opus2ogg` は `fileClosed` の状態を持っているが、この issue では `opus2ogg` はファイルを開かないため、`fileClosed` は不要になる。
-- `OggWriter.Close` は、EOS のページを `fd.WriteAt` で書く。`O_APPEND` を付けて開くと、ファイルへの書き込みが常に末尾へ行き、EOS のページの書き直しが追記になってしまう。そのためファイルは `O_APPEND` を付けずに開く。
+- 現行の `OggWriter.Close` は、EOS のページを `fd.WriteAt` で書く。この issue では、この書き直しを `writeEndOfStreamPage` が行うようにする (OggWriter には `fd` を渡さない)。`O_APPEND` を付けて開くと `WriteAt` がエラー (`os: invalid use of WriteAt on file opened with O_APPEND`) を返し、EOS のページを書き直せない。そのためファイルは `O_APPEND` を付けずに開く。
 
 ### 変更内容
 
