@@ -180,9 +180,8 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// 開くと、2 回目の試行でそれまでの音声が消える。そのため試行のループの外で開き、
 		// 開いたファイルを試行をまたいで使い続ける。
 		//
-		// test と dump は音声を Ogg に変換しないため、ファイルを開かない。
-		// createSpeechHandler はサービス種別によらず 1 つの関数であり、これらのサービスで
-		// ファイルを開くと、何も書かれていない空のファイルが ogg_dir に残る。
+		// test と dump では、何も書かれていない空のファイルが ogg_dir に残るため開かない。
+		// 開くかどうかは isOggFileOutputTarget で判定する。
 		var oggFile *os.File
 		if s.config.EnableOggFileOutput && isOggFileOutputTarget(serviceType) {
 			var closeOggFile func()
@@ -649,8 +648,6 @@ func isOggFileOutputTarget(serviceType string) bool {
 // 新しく作るファイルの権限は、利用者が決めた ogg_dir の下に、デバッグ用の音声を
 // 保存するファイルとして、所有者以外が書き換えられない 0644 にする。
 //
-// ファイルを開くかどうかの判断は呼び出し元が行う。
-//
 // 同じファイル名のリクエストが重なると、別々に開いたファイルに互いのページが
 // 書き込まれ、ページが混ざる。そのため、ファイルを開く前に同じファイル名の処理を
 // 排他する。戻り値の release は、ファイルを閉じて排他を解く。呼び出し元は、
@@ -682,14 +679,12 @@ func openOggFile(oggFilePath string) (*os.File, func(), error) {
 	var closeOnce sync.Once
 	closeFile := func() {
 		closeOnce.Do(func() {
+			// この fd を閉じるのはここだけなので、os.ErrClosed は返らない
 			if err := f.Close(); err != nil {
-				// ファイルが既に閉じている場合は、閉じ損ねではないため記録しない
-				if !errors.Is(err, os.ErrClosed) {
-					zlog.Error().
-						Err(err).
-						Str("ogg_file", oggFilePath).
-						Send()
-				}
+				zlog.Error().
+					Err(err).
+					Str("ogg_file", oggFilePath).
+					Send()
 			}
 			release()
 		})
@@ -989,7 +984,7 @@ type opus struct {
 // 試行ごとの OggWriter はファイルを閉じないため、EOS のページの書き直しは、
 // ファイルを共有しているこのパッケージの関数で行う。そのために必要な値を記録する。
 type oggPage struct {
-	// written は、書き込みに成功したページがあるか
+	// written が true の場合は、書き込みに成功したページがある
 	written bool
 	// fileOffset は、ページを書いた後に続く位置。ページの末尾になる
 	fileOffset int64
@@ -997,7 +992,7 @@ type oggPage struct {
 	payloadSize int
 	// index は、ページの番号
 	index uint32
-	// granulePos は、granule position
+	// granulePos は、ページの granule position
 	granulePos uint64
 	// headerType は、ページのヘッダーの種別
 	headerType uint8

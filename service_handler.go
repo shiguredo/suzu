@@ -20,21 +20,13 @@ type serviceHandlerInterface interface {
 	// Handle は外部サービスに接続して音声を送る
 	//
 	// oggFile は、createSpeechHandler が開いた音声の保存先の Ogg ファイルであり、
-	// 保存しない場合は nil になる。
+	// 保存しない場合は nil になる。実装は、このファイルを開き直したり閉じたりしない。
 	//
-	// 実装は、このファイルを開き直したり閉じたりしない。ファイルを閉じるのは
-	// createSpeechHandler の defer だけである。音声を Ogg に変換する場合は opus2ogg に
-	// このファイルを渡す。音声を Ogg に変換しないサービス (test, dump) は、渡されても
-	// 使わなくてよい。
-	//
-	// opus2ogg は、試行をまたいで同じファイルに書き続けられるよう、OggWriter にはファイルを
-	// 渡さない。opus2ogg が返す release は、そのまま createSpeechHandler に渡す。createSpeechHandler が、
-	// この試行が終わった時点 (リトライする場合、およびリクエストの終了時) に release を呼び、
-	// 書き込みの goroutine が EOS のページの書き直しを終えるまで待つ。
-	//
-	// 成功して接続を保ったまま Handle が戻る場合は、reader を送信の goroutine に渡したままにする。
-	// Handle が戻った時点で release を呼ぶと、セッションの途中で音声の送信が止まる。
-	// 戻り値の release が nil の場合 (音声を Ogg に変換しない場合や、接続に失敗した場合) は何もしない。
+	// 戻り値の release は、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。
+	// Handle は、成功して接続を保ったまま戻る場合は release を呼ばずに返し、
+	// createSpeechHandler が試行の終了時 (リトライする場合とリクエストの終了時) に release を呼ぶ。
+	// 接続を続けられない場合は、Handle が release を呼んでから戻る。
+	// release が nil の場合は、createSpeechHandler は何もしない。
 	Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, func(), error)
 	UpdateRetryCount() int
 	GetRetryCount() int

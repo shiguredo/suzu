@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -849,29 +848,14 @@ func TestOggFileWriting(t *testing.T) {
 				}
 
 				// ファイル名の検証は、ファイルを開く前に行う
+				// oggFilePath はファイルを作らないため、ディレクトリの中身ではなく、
+				// 検証の結果と返すパスで確認する
 				fileName, err := oggFilePath(c.OggDir, header)
 				if !assert.ErrorIs(t, err, errInvalidOggFileName) {
 					return
 				}
 				// ファイルを作らないため、パスも返さない
 				assert.Empty(t, fileName)
-
-				// ogg_dir にファイルが作成されていないこと
-				entries, err := os.ReadDir(oggDir)
-				if err != nil {
-					t.Fatalf("ogg_dir の読み込みに失敗した: %v", err)
-				}
-				assert.Empty(t, entries)
-
-				// ogg_dir の親ディレクトリにもファイルが作成されていないこと
-				parentEntries, err := os.ReadDir(filepath.Dir(oggDir))
-				if err != nil {
-					t.Fatalf("ogg_dir の親ディレクトリの読み込みに失敗した: %v", err)
-				}
-				// t.TempDir() は ogg_dir しか作らないため、親ディレクトリは空のまま
-				for _, entry := range parentEntries {
-					assert.NotEqual(t, "escaped-x.ogg", entry.Name())
-				}
 			})
 		}
 	})

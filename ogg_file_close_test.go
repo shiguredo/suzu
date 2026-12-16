@@ -422,11 +422,11 @@ func TestOggFileOutputAppendsToExistingFile(t *testing.T) {
 // TestOggFileOutputClosesFileDescriptor は、Ogg ファイルの出力を有効にしたリクエストが
 // 終わった後に、ファイルディスクリプタが閉じられていることを確認する
 //
-// ファイルを閉じるのは createSpeechHandler の defer の 1 箇所だけであり、
+// ファイルを閉じるのは openOggFile が返す関数であり、createSpeechHandler の defer が呼ぶ。
 // ハンドラーが戻った時点でファイルのディスクリプタが閉じていることを確認する。
 //
-// 音声を 1 つ以上保存した場合のディスクリプタも、TestOggFileOutputKeepsAudioOnRetry で
-// 閉じられることを確認している。
+// 音声を 1 つ以上保存した場合のディスクリプタも、TestCreateSpeechHandlerKeepsAudioOnReconnect
+// (ogg_file_reconnect_test.go) で閉じられることを確認している。
 func TestOggFileOutputClosesFileDescriptor(t *testing.T) {
 	path := serveSpeechHandlerWithOggFileForCloseTest(t, t.TempDir())
 
@@ -437,7 +437,7 @@ func TestOggFileOutputClosesFileDescriptor(t *testing.T) {
 // TestOggFileOutputWritesEOSForLargePayload は、ペイロードが 255 バイト以上のページでも、
 // 最後のページが正しい位置に EOS として書かれていることを確認する
 //
-// OggWriter.Close のシーク位置は、ページのセグメント数を使って計算する必要がある。
+// writeEndOfStreamPage は、ページの位置をページのセグメント数を使って計算する必要がある。
 // 1 セグメントのページを前提にすると、ペイロードが 255 バイト以上のページでは
 // 書き込みの位置がずれる。
 func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
