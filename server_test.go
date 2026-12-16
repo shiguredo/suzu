@@ -664,8 +664,9 @@ func TestServerOggFileOutputWithInvalidFileName(t *testing.T) {
 		t.Fatalf("レスポンスボディの読み込みに失敗した: %v", err)
 	}
 
-	// opus2ogg がファイル名の検証で失敗するため、レスポンスヘッダーを送信する前のエラーとして扱われ、
-	// アダプターが 500 と message だけの JSON を返す (writeJSONError は末尾に改行を付ける)
+	// createSpeechHandler が呼ぶ oggFilePath のファイル名の検証で失敗するため、レスポンスヘッダーを
+	// 送信する前のエラーとして扱われ、アダプターが 500 と message だけの JSON を返す
+	// (writeJSONError は末尾に改行を付ける)
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 	assert.Equal(t, "{\"message\":\"Internal Server Error\"}\n", string(body))
 
