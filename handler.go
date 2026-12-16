@@ -984,19 +984,22 @@ type opus struct {
 // 試行ごとの OggWriter はファイルを閉じないため、EOS のページの書き直しは、
 // ファイルを共有しているこのパッケージの関数で行う。そのために必要な値を記録する。
 type oggPage struct {
-	// written が true の場合は、書き込みに成功したページがある
+	// written が false の場合は、書き込みに成功したページがなく、EOS の書き直しをしない
 	written bool
-	// fileOffset は、ページを書いた後に続く位置。ページの末尾になる
+	// fileOffset は、ページを書いた直後の位置。次のページはここから書かれる
 	fileOffset int64
-	// payloadSize は、ページに含まれる音声のバイト数
+	// payloadSize は、createPage に渡したペイロードの長さ。
+	// 最後のページが OpusHead や OpusTags の場合は、その長さになる
 	payloadSize int
-	// index は、試行の中でページに振った番号
+	// index は、試行ごとの OggWriter がページに振る番号
 	index uint32
-	// granulePos は、ページの最後の音声の granule position
+	// granulePos は、音声のページでは previousGranulePosition の値。
+	// ID ヘッダーとコメントヘッダーのページでは 0 になる
 	granulePos uint64
-	// headerType は、ページのヘッダーの種別。ID ヘッダーのページは BOS、それ以外は継続
+	// headerType は、ページのヘッダーの種別。ID ヘッダーは BOS (0x02)、
+	// コメントヘッダーと音声のページは 0x00 である
 	headerType uint8
-	// serial は、この試行のストリームに振ったシリアル番号
+	// serial は、その試行のストリームに振るシリアル番号
 	serial uint32
 }
 
