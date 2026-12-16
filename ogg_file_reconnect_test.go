@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -110,4 +112,95 @@ func TestCreateSpeechHandlerKeepsAudioOnReconnect(t *testing.T) {
 	// リクエストの終了後に、ファイルのディスクリプタが閉じられている
 	assert.False(t, isFileOpenForCloseTest(t, path), "Ogg ファイルのファイルディスクリプタ")
 
+}
+
+// waitOrderHandleForTest は、release が待たされるあいだファイルが閉じられないことを
+// 確認するためのサービスハンドラー
+//
+// Handle は、すぐに EOF になる reader と、releaseGate が閉じられるまで戻らない release を返す。
+// createSpeechHandler がファイルを閉じる前に release を呼ぶことを、release の呼び出し中に
+// ファイルが開いたままであることで確認できる。
+type waitOrderHandleForTest struct {
+	// releaseStarted は、release が呼ばれたときに閉じる
+	releaseStarted chan struct{}
+	// releaseGate は、release が戻ってよいときに閉じる
+	releaseGate chan struct{}
+	// once は、releaseStarted を 1 回だけ閉じるためのもの
+	once sync.Once
+}
+
+// Handle は、すぐに EOF になる reader と、呼ばれると releaseGate を待つ release を返す
+func (h *waitOrderHandleForTest) Handle(ctx context.Context, opusCh chan opus, oggFile *os.File, header soraHeader) (*io.PipeReader, func(), error) {
+	r, w := io.Pipe()
+	_ = w.Close()
+	return r, func() {
+		h.once.Do(func() { close(h.releaseStarted) })
+		<-h.releaseGate
+	}, nil
+}
+
+func (h *waitOrderHandleForTest) UpdateRetryCount() int  { return 0 }
+func (h *waitOrderHandleForTest) GetRetryCount() int     { return 0 }
+func (h *waitOrderHandleForTest) ResetRetryCount() int   { return 0 }
+func (h *waitOrderHandleForTest) IsRetryTarget(any) bool { return false }
+
+// TestCreateSpeechHandlerClosesFileAfterRelease は、Ogg ファイルが、
+// 書き込みの goroutine の終了を待つ release が戻ってから閉じられることを確認する
+//
+// ファイルを閉じるのは release より前であってはならない。閉じるのが release より前だと、
+// 書き込みの goroutine がファイルに書いている最中にファイルが閉じられる。
+func TestCreateSpeechHandlerClosesFileAfterRelease(t *testing.T) {
+	h := &waitOrderHandleForTest{
+		releaseStarted: make(chan struct{}),
+		releaseGate:    make(chan struct{}),
+	}
+	NewServiceHandlerFuncs.register("aws", func(Config, string, string, uint32, uint16, string, any) serviceHandlerInterface {
+		return h
+	})
+	defer NewServiceHandlerFuncs.register("aws", NewAmazonTranscribeV2Handler)
+
+	oggDir := t.TempDir()
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		DisableSilentPacket: true,
+		EnableOggFileOutput: true,
+		OggDir:              oggDir,
+	}
+	s, err := NewServer(&config, "aws")
+	require.NoError(t, err, "サーバーの生成")
+
+	mux := http.NewServeMux()
+	handleRoute(mux, http.MethodPost, "/speech", s.createSpeechHandler("aws", nil), false)
+	handler := newMainHandler(mux, true)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(http.NoBody))
+	}()
+
+	// release が呼ばれるまで待つ
+	select {
+	case <-h.releaseStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("release が呼ばれなかった")
+	}
+
+	path := oggFilePathForCloseTest(t, oggDir, soraHeader{
+		SoraSessionID:    "test-session-id",
+		SoraConnectionID: "test-connection-id",
+	})
+
+	// release が戻るまでは、ファイルのディスクリプタが開いたままである
+	assert.True(t, isFileOpenForCloseTest(t, path), "release の完了前の Ogg ファイルのファイルディスクリプタ")
+
+	// release を戻すと、ハンドラーが終わり、ファイルが閉じられる
+	close(h.releaseGate)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ハンドラーが戻らなかった")
+	}
+
+	assert.False(t, isFileOpenForCloseTest(t, path), "ハンドラーの終了後の Ogg ファイルのファイルディスクリプタ")
 }

@@ -135,7 +135,7 @@
 - `opus2ogg` と `Handle`
   - `opus2ogg` は `release` を返す。`release` は pipe の書き手を閉じ、音声を書き込む goroutine が EOS の書き直しまで終わるのを待つ。`release` を待たずに次の試行が書き始めると、同じファイルに書きかけのページが残る。
   - `AmazonTranscribeV2Handler.Handle` と `SpeechToTextHandler.Handle` は、`Start` に成功した場合は `release` を返したまま戻る (`Handle` が戻った時点では `release` を呼ばない)。`Start` に失敗した場合だけ、`release` を呼んでから戻る。
-  - `createSpeechHandler` は、試行を closure にまとめ、`Handle` が返した `release` と reader を defer で後始末する。これにより、`release` は試行の終了時 (リトライする場合と、リクエストの終了時) に呼ばれ、次の試行が始まる前にファイルの末尾が確定する。
+  - `createSpeechHandler` は、試行を closure にまとめ、`Handle` が返した `release` を closure が終わった後 (リトライの前と、リクエストの終わり) に呼ぶ。これにより、次の試行が始まる前とファイルを閉じる前に、書き込みの goroutine が EOS のページの書き直しを終えるまで待つ。ファイルを閉じる defer でも `release` を待ってから閉じる。
   - `serviceHandlerInterface` の `Handle` に `*os.File` の引数を追加し、4 つの実装と `ConnectErrorTestHandler` を合わせた。
 - テスト
   - `TestOggFileOutputKeepsAudioOnRetry` (`ogg_file_close_test.go`) を追加した。同じファイルを開いたまま `opus2ogg` を 2 回呼び、1 回目は切断として中断し、2 回目の音声が保存されることと、試行の後にファイルのディスクリプタが開いたままであることを確認する。

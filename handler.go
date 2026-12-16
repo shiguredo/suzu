@@ -183,6 +183,12 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// test と dump では、何も書かれていない空のファイルが ogg_dir に残るため開かない。
 		// 開くかどうかは isOggFileOutputTarget で判定する。
 		var oggFile *os.File
+		// 最後に試行した書き込みの goroutine の終了を待つ関数
+		//
+		// Handle が返した release をここに記録し、ファイルを閉じる前と、次の試行を
+		// 始める前に呼ぶ。release は、書き込みの goroutine が EOS のページの書き直しを
+		// 終えるまで待つ。release は 1 回しか処理しないため、何度呼んでもよい。
+		var waitWriterDone func()
 		if s.config.EnableOggFileOutput && isOggFileOutputTarget(serviceType) {
 			var closeOggFile func()
 			oggFile, closeOggFile, err = openOggFile(oggFilePath)
@@ -201,14 +207,17 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 			// 上の defer や、ボディの読み込みの終了を待つ上の defer より後に登録しているため、
 			// それらより先に実行される。
 			//
-			// release と reader.Close と cancelServiceHandler は、試行の closure の defer であり、
-			// この defer とは別の関数に登録している。試行の closure が戻るときに、そちらの defer が
-			// 実行される。そのあとで createSpeechHandler が戻り、この defer が実行される。
-			// release は、書き込みの goroutine が EOS のページの書き直しを終えるまで待つ。
-			// そのため、この Close が実行される時点では書き込みは終わっている。
-			// ここでの Close は、音声を 1 ページも書かなかった場合 (試行が 1 回も
-			// 行われなかった場合など) も含めて必ず行う。
-			defer closeOggFile()
+			// ファイルを閉じる前に waitWriterDone を呼び、書き込みの goroutine が EOS の
+			// ページの書き直しを終えるまで待つ。待ちとファイルの Close をこの 1 つの defer で
+			// 行うため、試行の closure の defer の実行順に頼らず、書き込みが終わってから
+			// ファイルを閉じる。ここでの Close は、音声を 1 ページも書かなかった場合
+			// (試行が 1 回も行われなかった場合など) も含めて必ず行う。
+			defer func() {
+				if waitWriterDone != nil {
+					waitWriterDone()
+				}
+				closeOggFile()
+			}()
 		}
 
 		// リクエストのボディの読み取りのエラーを、Handle の戻りを待たずに切断として扱う
@@ -294,7 +303,9 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 				// Ogg ファイルは試行ごとには開き直さず、同じファイルを使い続ける
 				reader, release, err := serviceHandler.Handle(serviceHandlerCtx, opusCh, oggFile, h)
 				if release != nil {
-					defer release()
+					// この試行の書き込みの goroutine の終了を待つ関数を記録する
+					// リトライの前とファイルを閉じる前に、この関数で待つ
+					waitWriterDone = release
 				}
 				if reader != nil {
 					defer reader.Close()
@@ -566,6 +577,15 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 					}
 				}
 			}()
+
+			// この試行の書き込みの goroutine が EOS のページの書き直しを終えるまで待つ
+			//
+			// リトライする場合は、次の試行が同じファイルに書き始める前に待つ。
+			// リクエストの終わりには、この後にファイルを閉じるため、閉じる前に待つ。
+			if waitWriterDone != nil {
+				waitWriterDone()
+			}
+
 			if retry {
 				// 同じリクエストの中で接続し直して、次の試行の音声を同じファイルに書き続ける
 				continue
