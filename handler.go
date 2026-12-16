@@ -988,15 +988,15 @@ type oggPage struct {
 	written bool
 	// fileOffset は、ページを書いた後に続く位置。ページの末尾になる
 	fileOffset int64
-	// payloadSize は、ページのペイロードの長さ
+	// payloadSize は、ページに含まれる音声のバイト数
 	payloadSize int
-	// index は、ページの番号
+	// index は、試行の中でページに振った番号
 	index uint32
-	// granulePos は、ページの granule position
+	// granulePos は、ページの最後の音声の granule position
 	granulePos uint64
-	// headerType は、ページのヘッダーの種別
+	// headerType は、ページのヘッダーの種別。ID ヘッダーのページは BOS、それ以外は継続
 	headerType uint8
-	// serial は、ストリームのシリアル番号
+	// serial は、この試行のストリームに振ったシリアル番号
 	serial uint32
 }
 
