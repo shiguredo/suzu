@@ -176,9 +176,9 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// 保存した音声を失わないよう、Ogg ファイルはリクエストの中で 1 回だけ開く
 		//
 		// 外部サービスへの接続し直し (リトライ) では Handle が繰り返し呼ばれ、
-		// 同じ ID でのリクエストのやり直しでも同じファイル名になる。試行のループの中で
-		// 開くと、2 回目の試行でそれまでの音声が消える。そのため試行のループの外で開き、
-		// 開いたファイルを試行をまたいで使い続ける。
+		// 同じ ID でのリクエストのやり直しでも同じファイル名になる。ファイルを試行の
+		// ループの外で 1 回だけ開き、試行をまたいで同じファイルを使い続ける。
+		// openOggFile は既存のファイルを切り詰めず、同じファイル名の処理を排他している。
 		//
 		// test と dump では、何も書かれていない空のファイルが ogg_dir に残るため開かない。
 		// 開くかどうかは isOggFileOutputTarget で判定する。
@@ -842,17 +842,26 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 		}
 		// この試行の EOS の書き直しを任せる
 		//
-		// この関数は OggWriter に fd を設定しない。lastPage を設定しない場合、OggWriter.Close は
-		// 書き込み先 (oggPageWriter) に Close メソッドがないため、何もせずに戻る。
-		// 最後のページを EOS に書き直す writeEndOfStreamPage を実行させるために、
-		// Close を呼ぶ前にここで設定しておく。
-		o.lastPage = writeEndOfStream
+		// この関数は OggWriter に fd を設定しない。writeEndOfStream を設定しない場合、
+		// OggWriter.Close は書き込み先 (oggPageWriter) に Close メソッドがないため、
+		// 何もせずに戻る。最後のページを EOS に書き直す writeEndOfStreamPage を
+		// 実行させるために、Close を呼ぶ前にここで設定しておく。
+		o.writeEndOfStream = writeEndOfStream
 		defer func() {
 			// 最後に書き込みに成功したページを記録しておく
 			//
 			// 書き込みの位置は、このファイルにページを書いた後の位置になる
 			if lastPage != nil {
-				if offset, err := oggFile.Seek(0, io.SeekCurrent); err == nil {
+				offset, err := oggFile.Seek(0, io.SeekCurrent)
+				if err != nil {
+					// 記録できない場合は、EOS のページを書き直せない
+					// エラーを捨てると、EOS のページが書かれなかったことに気づけないため記録する
+					zlog.Error().
+						Err(err).
+						Str("channel_id", header.SoraChannelID).
+						Str("connection_id", header.SoraConnectionID).
+						Send()
+				} else {
 					*lastPage = oggPage{
 						written:     o.lastPageWritten,
 						fileOffset:  offset,
@@ -1046,6 +1055,8 @@ func writeEndOfStreamPage(f *os.File, page oggPage) error {
 		return err
 	}
 	if string(header[0:4]) != pageHeaderSignature ||
+		header[5] != page.headerType ||
+		binary.LittleEndian.Uint64(header[6:]) != page.granulePos ||
 		binary.LittleEndian.Uint32(header[14:]) != page.serial ||
 		binary.LittleEndian.Uint32(header[18:]) != page.index ||
 		int(header[26]) != segmentCount {

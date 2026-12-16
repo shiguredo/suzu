@@ -35,12 +35,12 @@
 +	lastHeaderType  uint8
 +	lastPageWritten bool
 +
-+	// lastPage は、最後に書き込みに成功したページを EOS に書き直す処理
++	// writeEndOfStream は、最後に書き込みに成功したページを EOS に書き直す処理
 +	//
 +	// nil の場合は fd に書き直して閉じる。ファイルを複数の OggWriter で共有する場合
 +	// (1 つのファイルに接続の試行ごとの Ogg を続けて書く場合) は、閉じずに EOS だけを
 +	// 書き直す処理を設定する。
-+	lastPage func() error
++	writeEndOfStream func() error
  }
  
  // New builds a new OGG Opus writer
@@ -172,7 +172,7 @@
  }
  
  // Close stops the recording
-@@ -217,6 +303,21 @@
+@@ -217,6 +303,22 @@
  		i.stream = nil
  	}()
  
@@ -181,20 +181,21 @@
 +	// ファイルを複数の OggWriter で共有する場合は、この OggWriter がファイルを閉じない。
 +	// 閉じると、次に続く OggWriter が同じファイルに書けなくなる。
 +	// 書き直しに失敗しても、ファイルは閉じない。ファイルを閉じるのは呼び出し元である。
-+	if i.lastPage != nil {
-+		if err := i.lastPage(); err != nil {
++	if i.writeEndOfStream != nil {
++		// 書き直しの処理は 1 回だけ呼ぶ。失敗しても、同じ Close をもう一度呼んでも呼ばない
++		err := i.writeEndOfStream()
++		i.writeEndOfStream = nil
++		i.lastPageWritten = false
++		if err != nil {
 +			return err
 +		}
-+		// 書き直しが終わったので、同じ試行で再度 Close しても書き直さない
-+		i.lastPage = nil
-+		i.lastPageWritten = false
 +		return nil
 +	}
 +
  	// Returns no error has it may be convenient to call
  	// Close() multiple times
  	if i.fd == nil {
-@@ -227,19 +328,54 @@
+@@ -227,19 +329,54 @@
  		return nil
  	}
  

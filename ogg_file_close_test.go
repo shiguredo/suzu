@@ -2,6 +2,7 @@ package suzu
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
@@ -748,4 +749,91 @@ func TestOggFileOutputWritesEOSAfterPipeFailure(t *testing.T) {
 	// 最後のページが EOS になっている
 	last := pages[len(pages)-1]
 	assert.NotZero(t, last.HeaderType&pageHeaderTypeEndOfStream, "最後のページの EOS")
+}
+
+// TestWriteEndOfStreamPageChecksGranuleAndHeaderType は、writeEndOfStreamPage が
+// ファイルにあるページの granule position とヘッダーの種別が記録と一致しない場合に、
+// ページを書き換えずにエラーを返すことを確認する
+//
+// ページの長さ (セグメント数) と serial と index だけを確認した場合、granule や
+// ヘッダーの種別がファイルの値と食い違っていても書き直してしまい、ページの内容が壊れる。
+func TestWriteEndOfStreamPageChecksGranuleAndHeaderType(t *testing.T) {
+	payload := []byte{0xFC, 0xFF, 0xFE}
+	serial := uint32(12345)
+	index := uint32(1)
+	granule := uint64(960)
+
+	// ページを書き込む元のデータを作る
+	page := oggPage{
+		written:     true,
+		payloadSize: len(payload),
+		index:       index,
+		granulePos:  granule,
+		headerType:  pageHeaderTypeContinuationOfStream,
+		serial:      serial,
+	}
+	data := createEndOfStreamPage(payload, page.headerType, page.granulePos, page.index, page.serial)
+	page.fileOffset = int64(len(data))
+
+	t.Run("granule position が一致しない", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "granule-*.ogg")
+		require.NoError(t, err, "ファイルの作成")
+		defer f.Close()
+
+		// ファイルにあるページの granule position を変える
+		corrupted := append([]byte(nil), data...)
+		binary.LittleEndian.PutUint64(corrupted[6:], granule+1)
+		_, err = f.Write(corrupted)
+		require.NoError(t, err, "ページの書き込み")
+
+		err = writeEndOfStreamPage(f, page)
+		assert.ErrorIs(t, err, errInvalidOggPage, "granule position が一致しない場合のエラー")
+
+		// ページは書き換えられていない
+		got := make([]byte, len(corrupted))
+		_, err = f.ReadAt(got, 0)
+		require.NoError(t, err, "ページの読み込み")
+		assert.Equal(t, corrupted, got, "ページの内容")
+	})
+
+	t.Run("ヘッダーの種別が一致しない", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "header-type-*.ogg")
+		require.NoError(t, err, "ファイルの作成")
+		defer f.Close()
+
+		// ファイルにあるページのヘッダーの種別を変える
+		corrupted := append([]byte(nil), data...)
+		corrupted[5] = pageHeaderTypeBeginningOfStream
+		_, err = f.Write(corrupted)
+		require.NoError(t, err, "ページの書き込み")
+
+		err = writeEndOfStreamPage(f, page)
+		assert.ErrorIs(t, err, errInvalidOggPage, "ヘッダーの種別が一致しない場合のエラー")
+
+		// ページは書き換えられていない
+		got := make([]byte, len(corrupted))
+		_, err = f.ReadAt(got, 0)
+		require.NoError(t, err, "ページの読み込み")
+		assert.Equal(t, corrupted, got, "ページの内容")
+	})
+}
+
+// TestOggWriterCloseCallsWriteEndOfStreamOnce は、writeEndOfStream がエラーを返しても、
+// Close を 2 回呼んだときに 1 回しか呼ばれないことを確認する
+//
+// 本番の opus2ogg は Close を 1 回しか呼ばないが、Close を複数回呼んでも同じ処理を
+// 繰り返さないようにしておく。
+func TestOggWriterCloseCallsWriteEndOfStreamOnce(t *testing.T) {
+	o, err := NewWithoutHeader(io.Discard, 48000, 1)
+	require.NoError(t, err, "OggWriter の生成")
+
+	calls := 0
+	o.writeEndOfStream = func() error {
+		calls++
+		return errInvalidOggPage
+	}
+
+	assert.ErrorIs(t, o.Close(), errInvalidOggPage, "1 回目の Close のエラー")
+	assert.NoError(t, o.Close(), "2 回目の Close のエラー")
+	assert.Equal(t, 1, calls, "writeEndOfStream の呼び出し回数")
 }
