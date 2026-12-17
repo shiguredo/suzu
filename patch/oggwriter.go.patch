@@ -172,7 +172,7 @@
  }
  
  // Close stops the recording
-@@ -217,6 +303,22 @@
+@@ -217,6 +303,23 @@
  		i.stream = nil
  	}()
  
@@ -180,7 +180,8 @@
 +	//
 +	// ファイルを複数の OggWriter で共有する場合は、この OggWriter がファイルを閉じない。
 +	// 閉じると、次に続く OggWriter が同じファイルに書けなくなる。
-+	// 書き直しに失敗しても、ファイルは閉じない。ファイルを閉じるのは呼び出し元である。
++	// 書き直しに失敗しても、ファイルは閉じない。ファイルを閉じるのは createSpeechHandler の
++	// defer が呼ぶ openOggFile が返す関数である (この Close を呼ぶ opus2ogg は閉じない)。
 +	if i.writeEndOfStream != nil {
 +		// 書き直しの処理は 1 回だけ呼ぶ。失敗しても、同じ Close をもう一度呼んでも呼ばない
 +		err := i.writeEndOfStream()
@@ -195,7 +196,7 @@
  	// Returns no error has it may be convenient to call
  	// Close() multiple times
  	if i.fd == nil {
-@@ -227,19 +329,54 @@
+@@ -227,19 +330,54 @@
  		return nil
  	}
  
