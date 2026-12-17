@@ -3,7 +3,7 @@
 - Created: 2026-11-20
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-response-writer-informational-status
-- Polished: 2026-11-24
+- Polished: 2026-12-17
 
 ## 目的
 
@@ -17,11 +17,11 @@
   - 1xx の後に `Write` や `Flush` をした場合や、何も書き込まずにハンドラーが終了した場合も、クライアントには 200 が送られるが、ラッパーは 1xx を送信済みとして記録するため、アクセスログとメトリクスは 1xx になる。
   - 1xx を書き込んだ後、最終的なステータスコードを送る前に通常の panic をした場合も、`serveWithRecover` は 500 を返さない。
   - 実測では、`WriteHeader(103)` の後にハンドラーがエラーを返すと、クライアントには 200 の空のボディが届き、アクセスログの status は 103 になった。
-- `handler.go` の `createSpeechHandler` は、`SuzuError.Code` を 100 から 999 の範囲であれば `WriteHeader` に渡すため、`SuzuError.Code` が 1xx の場合にこの経路に入る。Amazon Transcribe の HTTP ステータスコードが 1xx になることは実質ない。
+- `handler.go` の `createSpeechHandler` は、`SuzuError.Code` を 100 から 999 の範囲であれば `WriteHeader` に渡すため、`SuzuError.Code` が 1xx の場合にこの経路に入る。`SuzuError.Code` には `amazon_transcribe_v2.go` の `Start` が `awshttp.ResponseError` の `HTTPStatusCode()` を入れる。通常の応答は 200 であり、1xx が入る経路は想定しにくいが、1xx が入った場合も正しく扱う。
 
 ## 設計方針
 
-- `responseWriter.WriteHeader` は、101 以外の 1xx を委譲するが、`status` と `headerSent` を更新しない。101 はこれまでどおり、委譲した後に `status` と `headerSent` を更新する (HTTP/2 では 101 を使わないため、101 を最終レスポンスとして扱う)。
+- `responseWriter.WriteHeader` は、101 以外の 1xx を委譲するが、`status` と `headerSent` を更新しない。101 はこれまでどおり、委譲した後に `status` と `headerSent` を更新する。 HTTP/1.1 の net/http は 101 を情報レスポンスとして扱わず最終レスポンスとして送るため、ラッパーの記録とクライアントが受け取るステータスコードは一致する。 HTTP/2 では 101 を情報レスポンスとして扱うが、 HTTP/2 では 101 を使わない。
 - 1xx の後に `Write` や `Flush` をした場合は、net/http が 200 を送るため、既存の `markHeaderSent` が 200 を記録する。何も書き込まずにハンドラーが終了した場合は、`statusCode` が 200 を返す。
 - 1xx を書き込んだ後、最終的なステータスコードを送る前に通常の panic をした場合は、`serveWithRecover` が `headerSent` を false と判断して 500 を返す。
 - `responseWriter` のコメント「1xx の情報レスポンスは扱わない (Suzu では送信しない)」を、101 以外の 1xx は情報レスポンスとして送り、送信済みとして記録しない旨に更新する。
@@ -31,10 +31,10 @@
 
 ## 完了条件
 
-- 1xx を書き込んだ後に別のステータスコードを書き込むと、そのステータスコードが送信され、アクセスログとメトリクスにも記録される。
+- 1xx を書き込んだ後に最終レスポンスのステータスコードを `WriteHeader` で書き込むと、そのステータスコードが送信され、アクセスログとメトリクスにも記録される。
 - 1xx の後に `Write` や `Flush` をした場合、または何も書き込まずにハンドラーが終了した場合も、クライアントが受け取る 200 がアクセスログとメトリクスに記録される。
 - 1xx の後にハンドラーがエラーを返すと、アダプターがエラー応答を書き、アクセスログとメトリクスにもそのステータスコードが記録される。
 - 1xx を書き込んだ後、最終的なステータスコードを送る前に通常の panic をした場合も、`serveWithRecover` が 500 を返し、アクセスログとメトリクスにも 500 が記録される。
-- `SuzuError.Code` が 200 未満の場合に 500 を返す (既存の「connect error with invalid suzu error status code returns 500」のテストで確認する)。
-- `httptest.ResponseRecorder` は 1xx を最終レスポンスとして扱うため、クライアントが受け取るステータスコードは実際の HTTP サーバーで確認するテストがある。
+- `SuzuError.Code` が 200 未満の場合に 500 を返す。既存の「connect error with invalid suzu error status code returns 500」のテストは `Code` が 0 のケースだけを確認しているため、1xx (100 から 199) のケースも追加して 500 になることを確認する。0036 で `ConnectErrorTestHandler` を削除している場合は、置き換えたテストで 1xx のケースも確認する。
+- `httptest.ResponseRecorder` は 1xx を最終レスポンスとして扱うため、クライアントが受け取るステータスコードは実際の HTTP サーバーで確認するテストがある。 `newMainHandler` を `server_test.go` の `serveForTest` と同じ形で `http.Server` の `Handler` にして待ち受け、 HTTP/1.1 の `http.Client` で確認する。1xx の後に `WriteHeader`、`Write`、`Flush` をした場合と、1xx の後に最終レスポンスの前に panic した場合を含める。
 - 上記を確認するテストがある。
