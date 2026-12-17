@@ -137,9 +137,9 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 
 	// Start に失敗した場合は、この試行の書き込みの goroutine を終わらせてから戻る
 	//
-	// Start に成功した場合は、reader を送信の goroutine に渡す。その goroutine が受信を
+	// Start に成功した場合は、 reader を送信の goroutine に渡す。その goroutine が受信を
 	// 終えた時点で reader を閉じ、書き込みの goroutine も終わる。次の試行を始める前に
-	// 書き込みの goroutine の終了を待てるよう、release を呼び出し元に返す。
+	// 書き込みの goroutine の終了を待てるよう、 release を呼び出し元に返す。
 	stream, err := at.Start(ctx, packetReader, header)
 	if err != nil {
 		release()

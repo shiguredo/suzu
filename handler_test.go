@@ -861,11 +861,11 @@ func TestOggFileWriting(t *testing.T) {
 	})
 
 	t.Run("disable_ogg_file_output", func(t *testing.T) {
-		// ファイルの出力が無効の場合は、ファイルを開かず、ogg_dir にファイルを作らない
+		// ファイルの出力が無効の場合は、ファイルを開かず、 ogg_dir にファイルを作らない
 		//
 		// createSpeechHandler を通して確認する。音声を送らずにボディを終えると、
 		// 外部サービスへの接続の前に終わるため、外部サービスには接続しない。
-		// それでも AWS の SDK が実在の環境を読まないよう、AWS の環境変数だけはテスト用の値にする
+		// それでも AWS の SDK が実在の環境を読まないよう、 AWS の環境変数だけはテスト用の値にする
 		setAwsEnvForTest(t, startSilentServerForTest(t))
 
 		oggDir := t.TempDir()

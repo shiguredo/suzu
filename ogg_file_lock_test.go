@@ -57,7 +57,7 @@ func TestOpenOggFileDifferentFilesDoNotWait(t *testing.T) {
 	pathA := filepath.Join(dir, "A.ogg")
 	pathB := filepath.Join(dir, "B.ogg")
 
-	// pathA の排他を取ったまま、pathB を開く
+	// pathA の排他を取ったまま、 pathB を開く
 	_, closeA, err := openOggFile(pathA)
 	require.NoError(t, err, "pathA の openOggFile")
 	defer closeA()
@@ -143,10 +143,10 @@ func TestOpenOggFileConcurrentRequestsDoNotInterleave(t *testing.T) {
 	pages, err := parseOggPagesForCloseTest(data)
 	require.NoError(t, err, "Ogg ページの分割")
 
-	// 各リクエストは、OpusHead、OpusTags、音声のページ (EOS) の 3 枚を書く
+	// 各リクエストは、 OpusHead、 OpusTags、音声のページ (EOS) の 3 枚を書く
 	require.Len(t, pages, 6, "Ogg のページ数")
 
-	// 各ストリームは、OpusHead で始まり、音声のページで終わる。
+	// 各ストリームは、 OpusHead で始まり、音声のページで終わる。
 	// ページが混ざっていれば、ヘッダーの順序が崩れる。
 	for stream := 0; stream < 2; stream++ {
 		base := stream * 3

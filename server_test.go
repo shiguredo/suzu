@@ -548,17 +548,17 @@ func TestServerOggFileOutput(t *testing.T) {
 	assert.Equal(t, []string{"test-session-id-test-connection-id.ogg"}, names)
 }
 
-// TestServerOggFileOutputForServices は、Ogg ファイルを開くのが音声を Ogg に変換する
+// TestServerOggFileOutputForServices は、 Ogg ファイルを開くのが音声を Ogg に変換する
 // サービスだけであることを確認する
 //
-// createSpeechHandler はサービス種別によらず 1 つの関数であるため、test と dump でも
+// createSpeechHandler はサービス種別によらず 1 つの関数であるため、 test と dump でも
 // ファイルを開くと、何も書かれていない空のファイルが ogg_dir に残る。
 // 外部サービスには接続しないよう、音声を送らずにボディを終える経路で確認する。
 func TestServerOggFileOutputForServices(t *testing.T) {
 	testCases := []struct {
 		// service は、テストするサービス種別
 		service string
-		// createsFile は、ogg_dir に Ogg ファイルが作られるか
+		// createsFile は、 ogg_dir に Ogg ファイルが作られるか
 		createsFile bool
 	}{
 		{service: "test", createsFile: false},
@@ -572,7 +572,7 @@ func TestServerOggFileOutputForServices(t *testing.T) {
 		t.Run(tc.service, func(t *testing.T) {
 			// 音声を送らずにボディを終えると、最初の音声の受信で io.EOF になり、
 			// 外部サービスへの接続の前に終わる。そのため外部サービスには接続しない。
-			// それでも AWS の SDK が実在の環境を読まないよう、AWS の環境変数だけはテスト用の値にする
+			// それでも AWS の SDK が実在の環境を読まないよう、 AWS の環境変数だけはテスト用の値にする
 			setAwsEnvForTest(t, startSilentServerForTest(t))
 
 			config := Config{

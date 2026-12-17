@@ -14,17 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// continuousHandleForTest は、Handle が成功して reader を返した後も、
+// continuousHandleForTest は、 Handle が成功して reader を返した後も、
 // セッションが続く間は音声を読み続けるサービスハンドラー
 //
 // Handle が成功した時点で release が呼ばれると、音声を送る側が reader を閉じられて止まる。
-// そのため、Handle が戻った後に音声を読めるかどうかで退行を検出できる。
+// そのため、 Handle が戻った後に音声を読めるかどうかで退行を検出できる。
 type continuousHandleForTest struct {
-	// releaseCount は、release が呼ばれた回数
+	// releaseCount は、 release が呼ばれた回数
 	releaseCount *int32
-	// handleDone は、Handle が戻ったことを通知する
+	// handleDone は、 Handle が戻ったことを通知する
 	handleDone chan struct{}
-	// afterHandleRead は、Handle が戻った後に音声を読めたときに閉じる
+	// afterHandleRead は、 Handle が戻った後に音声を読めたときに閉じる
 	afterHandleRead chan struct{}
 }
 
@@ -70,11 +70,11 @@ func (h *continuousHandleForTest) GetRetryCount() int     { return 0 }
 func (h *continuousHandleForTest) ResetRetryCount() int   { return 0 }
 func (h *continuousHandleForTest) IsRetryTarget(any) bool { return false }
 
-// TestCreateSpeechHandlerKeepsStreamingAfterHandleReturns は、Handle が成功して reader を
+// TestCreateSpeechHandlerKeepsStreamingAfterHandleReturns は、 Handle が成功して reader を
 // 返した後も、セッションが続く間は音声の読み取りと結果の受信が続くことを確認する
 //
 // Handle が成功した時点で release (音声を読み続ける側を止める処理) を呼ぶと、
-// 送信側の reader が閉じられ、音声が流れなくなる。release は、試行が終わった時点
+// 送信側の reader が閉じられ、音声が流れなくなる。 release は、試行が終わった時点
 // (リトライする場合とリクエストの終了時) にだけ呼ばれる必要がある。
 func TestCreateSpeechHandlerKeepsStreamingAfterHandleReturns(t *testing.T) {
 	releaseCount := int32(0)
@@ -116,7 +116,7 @@ func TestCreateSpeechHandlerKeepsStreamingAfterHandleReturns(t *testing.T) {
 		t.Fatal("Handle が呼ばれなかった")
 	}
 
-	// Handle が戻った時点で、release はまだ呼ばれていない
+	// Handle が戻った時点で、 release はまだ呼ばれていない
 	// (セッションは続いているため)
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, int32(0), atomic.LoadInt32(&releaseCount), "Handle 成功時の release の呼び出し回数")
@@ -141,7 +141,7 @@ func TestCreateSpeechHandlerKeepsStreamingAfterHandleReturns(t *testing.T) {
 	assert.Equal(t, int32(1), atomic.LoadInt32(&releaseCount), "リクエスト終了時の release の呼び出し回数")
 }
 
-// multiPacketBodyForTest は、決まった数の音声を返したあと、finish が呼ばれるまで Read がブロックするボディ
+// multiPacketBodyForTest は、決まった数の音声を返したあと、 finish が呼ばれるまで Read がブロックするボディ
 type multiPacketBodyForTest struct {
 	remaining int
 	finished  chan struct{}
@@ -163,7 +163,7 @@ func (b *multiPacketBodyForTest) Read(p []byte) (int, error) {
 	return 0, io.EOF
 }
 
-// Close は、net/http がリクエストボディを閉じたときに呼ばれる
+// Close は、 net/http がリクエストボディを閉じたときに呼ばれる
 func (b *multiPacketBodyForTest) Close() error { return nil }
 
 // finish は、残りの Read を io.EOF で終わらせる

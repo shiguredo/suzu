@@ -175,7 +175,7 @@ func waitUntilLastPageIsEOSForCloseTest(t *testing.T, path string) []oggPageForC
 	return nil
 }
 
-// waitUntilOggPageCountForCloseTest は、Ogg ファイルに指定した数のページが書かれるまで待つ
+// waitUntilOggPageCountForCloseTest は、 Ogg ファイルに指定した数のページが書かれるまで待つ
 //
 // 音声を送った後にページが書かれたことを、時間の経過ではなく、ファイルの内容で確認するために使う。
 // 書かれるまでに時間がかかる場合もあるため、時間で待つのではなく、ページが揃うまで待つ。
@@ -207,18 +207,18 @@ func waitUntilOggPageCountForCloseTest(t *testing.T, path string, count int) []o
 	return nil
 }
 
-// serveSpeechHandlerWithOggFileForCloseTest は、Ogg ファイルの出力を有効にした
+// serveSpeechHandlerWithOggFileForCloseTest は、 Ogg ファイルの出力を有効にした
 // createSpeechHandler を起動し、音声を送らずにリクエストのボディを終える
 //
 // 音声を送らずにボディを終えると、外部サービスに接続する前に io.EOF で終わるため、
 // 外部サービスには接続しない。
 //
-// oggDir は、Ogg ファイルの出力先である。
-// 戻り値は、Ogg ファイルのパスである。
+// oggDir は、 Ogg ファイルの出力先である。
+// 戻り値は、 Ogg ファイルのパスである。
 func serveSpeechHandlerWithOggFileForCloseTest(t *testing.T, oggDir string) string {
 	t.Helper()
 
-	// 外部サービスに接続しにいかないよう、AWS のエンドポイントを応答を返さない宛先にする
+	// 外部サービスに接続しにいかないよう、 AWS のエンドポイントを応答を返さない宛先にする
 	setAwsEnvForTest(t, startSilentServerForTest(t))
 
 	config := Config{
@@ -268,7 +268,7 @@ func serveSpeechHandlerWithOggFileForCloseTest(t *testing.T, oggDir string) stri
 // TestOggFileOutputKeepsAudioOnRetry は、外部サービスへの接続の試行が失敗してリトライした場合に、
 // 前の試行の音声と後の試行の音声が同じ Ogg ファイルに残ることを確認する
 //
-// 接続し直しでは、createSpeechHandler が開いた同じファイルを試行をまたいで使い続ける。
+// 接続し直しでは、 createSpeechHandler が開いた同じファイルを試行をまたいで使い続ける。
 // 試行ごとに OggWriter がファイルを閉じたり、書き込みの位置がファイルの途中に残ったりすると、
 // 後の試行の音声が保存されない。
 //
@@ -309,15 +309,15 @@ func TestOggFileOutputKeepsAudioOnRetry(t *testing.T) {
 
 	// 音声のページが書かれるまで待つ
 	//
-	// 音声を送った後にページが書かれたことを確かめてから、ctx を終了させて中断する。
+	// 音声を送った後にページが書かれたことを確かめてから、 ctx を終了させて中断する。
 	// 書き込まれる前に中断すると、音声が保存される経路を通らない。
 	waitUntilOggPageCountForCloseTest(t, oggFilePathForCloseTest(t, oggDir, header), 3)
 
-	// 外部サービスから切断された試行として、ctx を終了させて中断する
+	// 外部サービスから切断された試行として、 ctx を終了させて中断する
 	//
-	// 試行が終わったら、createSpeechHandler は reader を閉じてから release を呼び、
+	// 試行が終わったら、 createSpeechHandler は reader を閉じてから release を呼び、
 	// 書き込みの goroutine が EOS のページを書き終えるまで待ってから次の試行を始める。
-	// ここでも同じ順に後始末する。release を呼ばずに次の試行を始めると、書きかけのページが残る。
+	// ここでも同じ順に後始末する。 release を呼ばずに次の試行を始めると、書きかけのページが残る。
 	retryCancel()
 	firstReader.Close()
 	firstRelease()
@@ -420,13 +420,13 @@ func TestOggFileOutputAppendsToExistingFile(t *testing.T) {
 	assert.Equal(t, append(existing, []byte("追記")...), data, "Ogg ファイルの内容")
 }
 
-// TestOggFileOutputClosesFileDescriptor は、Ogg ファイルの出力を有効にしたリクエストが
+// TestOggFileOutputClosesFileDescriptor は、 Ogg ファイルの出力を有効にしたリクエストが
 // 終わった後に、ファイルディスクリプタが閉じられていることを確認する
 //
-// ファイルを閉じるのは openOggFile が返す関数であり、createSpeechHandler の defer が呼ぶ。
+// ファイルを閉じるのは openOggFile が返す関数であり、 createSpeechHandler の defer が呼ぶ。
 // ハンドラーが戻った時点でファイルのディスクリプタが閉じていることを確認する。
 //
-// 音声を 1 つ以上保存した場合のディスクリプタも、TestCreateSpeechHandlerKeepsAudioOnReconnect
+// 音声を 1 つ以上保存した場合のディスクリプタも、 TestCreateSpeechHandlerKeepsAudioOnReconnect
 // (ogg_file_reconnect_test.go) で閉じられることを確認している。
 func TestOggFileOutputClosesFileDescriptor(t *testing.T) {
 	path := serveSpeechHandlerWithOggFileForCloseTest(t, t.TempDir())
@@ -450,7 +450,7 @@ func TestOggFileOutputWritesEOSForLargePayload(t *testing.T) {
 	// ページに 2 つ以上のセグメントがある場合に書き込みの位置がずれていた
 	//
 	// 最初の 3 バイトを Opus のパケットとして、残りを埋める。すべて 0 で埋めると
-	// フレームの長さが 0 のパケットになり、OggWriter が書き込みの対象にしない
+	// フレームの長さが 0 のパケットになり、 OggWriter が書き込みの対象にしない
 	payload := make([]byte, 500)
 	copy(payload, []byte{0xFC, 0xFF, 0xFE})
 
@@ -582,8 +582,8 @@ func TestOggFileOutputWithoutAudioDoesNotLogError(t *testing.T) {
 
 	// release を呼んで、書き込みの goroutine が OggWriter.Close まで終わるのを待つ
 	//
-	// release を defer のままにすると、reader を読み捨てた時点で読み取りの goroutine が
-	// 終わり、OggWriter.Close のログより前に、エラーのログの確認が通ってしまう。
+	// release を defer のままにすると、 reader を読み捨てた時点で読み取りの goroutine が
+	// 終わり、 OggWriter.Close のログより前に、エラーのログの確認が通ってしまう。
 	release()
 
 	// エラーのログが出ていないことを確認する
@@ -707,10 +707,10 @@ func TestOggWriterPageWriteFailureDoesNotOverwrite(t *testing.T) {
 // TestOggFileOutputWritesEOSAfterPipeFailure は、ファイルへの書き込みが成功した後に
 // pipe への書き込みが失敗した場合でも、最後のページが EOS になって保存されることを確認する
 //
-// 読み手がいらない音声を書くと、io.MultiWriter でファイルへの書き込みは成功した後に
+// 読み手がいらない音声を書くと、 io.MultiWriter でファイルへの書き込みは成功した後に
 // pipe への書き込みが失敗する。書き込みの失敗として OggWriter に伝えれば、最後のページの
-// 記録が取り消され、EOS のページが書かれないまま、ファイルにページが残る。
-// 次の試行のページは、EOS の無いページの後ろに続くことになる。
+// 記録が取り消され、 EOS のページが書かれないまま、ファイルにページが残る。
+// 次の試行のページは、 EOS の無いページの後ろに続くことになる。
 func TestOggFileOutputWritesEOSAfterPipeFailure(t *testing.T) {
 	oggDir := t.TempDir()
 	header := soraHeader{
@@ -731,7 +731,7 @@ func TestOggFileOutputWritesEOSAfterPipeFailure(t *testing.T) {
 	reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, oggFile, header)
 	require.NoError(t, err, "opus2ogg")
 
-	// 読み手を閉じて、pipe への書き込みが失敗するようにする
+	// 読み手を閉じて、 pipe への書き込みが失敗するようにする
 	reader.Close()
 
 	// 音声を 1 つ送って、ファイルにはページが書かれるようにする
@@ -751,11 +751,11 @@ func TestOggFileOutputWritesEOSAfterPipeFailure(t *testing.T) {
 	assert.NotZero(t, last.HeaderType&pageHeaderTypeEndOfStream, "最後のページの EOS")
 }
 
-// TestWriteEndOfStreamPageChecksGranuleAndHeaderType は、writeEndOfStreamPage が
+// TestWriteEndOfStreamPageChecksGranuleAndHeaderType は、 writeEndOfStreamPage が
 // ファイルにあるページの granule position とヘッダーの種別が記録と一致しない場合に、
 // ページを書き換えずにエラーを返すことを確認する
 //
-// ページの長さ (セグメント数) と serial と index だけを確認した場合、granule や
+// ページの長さ (セグメント数) と serial と index だけを確認した場合、 granule や
 // ヘッダーの種別がファイルの値と食い違っていても書き直してしまい、ページの内容が壊れる。
 func TestWriteEndOfStreamPageChecksGranuleAndHeaderType(t *testing.T) {
 	payload := []byte{0xFC, 0xFF, 0xFE}
@@ -818,10 +818,10 @@ func TestWriteEndOfStreamPageChecksGranuleAndHeaderType(t *testing.T) {
 	})
 }
 
-// TestOggWriterCloseCallsWriteEndOfStreamOnce は、writeEndOfStream がエラーを返しても、
+// TestOggWriterCloseCallsWriteEndOfStreamOnce は、 writeEndOfStream がエラーを返しても、
 // Close を 2 回呼んだときに 1 回しか呼ばれないことを確認する
 //
-// 本番の opus2ogg は Close を 1 回しか呼ばないが、Close を複数回呼んでも同じ処理を
+// 本番の opus2ogg は Close を 1 回しか呼ばないが、 Close を複数回呼んでも同じ処理を
 // 繰り返さないようにしておく。
 func TestOggWriterCloseCallsWriteEndOfStreamOnce(t *testing.T) {
 	o, err := NewWithoutHeader(io.Discard, 48000, 1)

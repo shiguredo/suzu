@@ -161,7 +161,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// Ogg ファイルを保存するかどうかを決める前に、ファイル名を検証する
 		//
 		// sora-session-id と sora-connection-id はクライアントが指定できるため、値にパスの
-		// 区切り文字や ".." を含む場合は、ogg_dir の外にファイルを作成させないよう、
+		// 区切り文字や ".." を含む場合は、 ogg_dir の外にファイルを作成させないよう、
 		// ファイルを開く前にエラーにする。検証は保存しないサービスでも同じ基準で行う。
 		oggFilePath, err := oggFilePath(s.config.OggDir, h)
 		if err != nil {
@@ -173,7 +173,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 			return newHTTPError(http.StatusInternalServerError)
 		}
 
-		// 保存した音声を失わないよう、Ogg ファイルはリクエストの中で 1 回だけ開く
+		// 保存した音声を失わないよう、 Ogg ファイルはリクエストの中で 1 回だけ開く
 		//
 		// 外部サービスへの接続し直し (リトライ) では Handle が繰り返し呼ばれ、
 		// 同じ ID でのリクエストのやり直しでも同じファイル名になる。ファイルを試行の
@@ -186,8 +186,8 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		// 最後に試行した書き込みの goroutine の終了を待つ関数
 		//
 		// Handle が返した release をここに記録し、ファイルを閉じる前と、次の試行を
-		// 始める前に呼ぶ。release は、書き込みの goroutine が EOS のページの書き直しを
-		// 終えるまで待つ。release は 1 回しか処理しないため、何度呼んでもよい。
+		// 始める前に呼ぶ。 release は、書き込みの goroutine が EOS のページの書き直しを
+		// 終えるまで待つ。 release は 1 回しか処理しないため、何度呼んでもよい。
 		var waitWriterDone func()
 		if s.config.EnableOggFileOutput && isOggFileOutputTarget(serviceType) {
 			var closeOggFile func()
@@ -203,7 +203,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 
 			// Ogg ファイルは、リクエストの終了時に必ず閉じ、同じファイル名の排他を解く
 			//
-			// defer は後から登録したものが先に実行される。この defer は、ctx を cancel する
+			// defer は後から登録したものが先に実行される。この defer は、 ctx を cancel する
 			// 上の defer や、ボディの読み込みの終了を待つ上の defer より後に登録しているため、
 			// それらより先に実行される。
 			//
@@ -283,7 +283,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 		for {
 			// 1 回の試行を実行する
 			//
-			// 試行が終わった時点 (リトライする場合と、リクエストの終了時) に、Handle が返した
+			// 試行が終わった時点 (リトライする場合と、リクエストの終了時) に、 Handle が返した
 			// release を呼び、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。
 			// 次の試行が同じファイルに書き始める前に、ファイルの末尾を確定させる必要がある。
 			//
@@ -611,7 +611,7 @@ func flushResponse(w http.ResponseWriter, h soraHeader) {
 // errInvalidOggFileName は、Ogg ファイルの名前に使うヘッダーの値がパスの区切り文字や ".." を含むときのエラー
 var errInvalidOggFileName = errors.New("sora-session-id and sora-connection-id must not contain path separators or \"..\"")
 
-// errInvalidOggPage は、EOS に書き直すページが、記録したページと一致しないときのエラー
+// errInvalidOggPage は、 EOS に書き直すページが、記録したページと一致しないときのエラー
 //
 // ページが書かれている途中であるか、記録した位置が別のページを指している。
 // そのまま書き直すと、ファイルにあるページを壊す。
@@ -651,18 +651,18 @@ func isOggFileOutputTarget(serviceType string) bool {
 
 // openOggFile は、音声を保存する Ogg ファイルを開く
 //
-// ファイルを開くのはこの関数だけで、opus2ogg は受け取ったファイルに書くだけである。
+// ファイルを開くのはこの関数だけで、 opus2ogg は受け取ったファイルに書くだけである。
 // ファイルを閉じるのは、この関数が返す 2 つ目の戻り値の関数である
 // (createSpeechHandler の defer が呼ぶ)。
 //
 // 接続し直しで同じファイル名になった場合もそれまでの音声を残すため、既存のファイルは
-// 切り詰めずに末尾へ追記する。os.Create は既存のファイルを長さ 0 に切り詰めるため使わない。
-// O_APPEND を付けないのは、writeEndOfStreamPage が最後のページを WriteAt で EOS に
-// 書き直すためである。O_APPEND を付けて開いたファイルへの WriteAt は、末尾へ追記せず
+// 切り詰めずに末尾へ追記する。 os.Create は既存のファイルを長さ 0 に切り詰めるため使わない。
+// O_APPEND を付けないのは、 writeEndOfStreamPage が最後のページを WriteAt で EOS に
+// 書き直すためである。 O_APPEND を付けて開いたファイルへの WriteAt は、末尾へ追記せず
 // エラー ("os: invalid use of WriteAt on file opened with O_APPEND") を返す。
 //
-// 書き込みと読み出しの両方を許可するのは、writeEndOfStreamPage が最後のページを ReadAt で
-// 読み、ページの値を作り直して WriteAt で書き直すためである。O_WRONLY で開くと読み出しが
+// 書き込みと読み出しの両方を許可するのは、 writeEndOfStreamPage が最後のページを ReadAt で
+// 読み、ページの値を作り直して WriteAt で書き直すためである。 O_WRONLY で開くと読み出しが
 // EBADF になり、音声を 1 つ以上保存したセッションの終了時に EOS を書けない。
 //
 // 新しく作るファイルの権限は、利用者が決めた ogg_dir の下に、デバッグ用の音声を
@@ -699,7 +699,7 @@ func openOggFile(oggFilePath string) (*os.File, func(), error) {
 	var closeOnce sync.Once
 	closeFile := func() {
 		closeOnce.Do(func() {
-			// この fd を閉じるのはここだけなので、os.ErrClosed は返らない
+			// この fd を閉じるのはここだけなので、 os.ErrClosed は返らない
 			if err := f.Close(); err != nil {
 				zlog.Error().
 					Err(err).
@@ -767,11 +767,11 @@ func lockOggFile(oggFilePath string) func() {
 //
 // 戻り値の release は、この関数が作った io.Pipe の書き手を閉じ、音声を書き込む goroutine が
 // 終わるまで待つ。書き込みの goroutine は、終わるときに OggWriter.Close から設定した処理を
-// 呼び、writeEndOfStreamPage が最後のページを EOS に書き直して、ファイルの末尾を確定させる。
+// 呼び、 writeEndOfStreamPage が最後のページを EOS に書き直して、ファイルの末尾を確定させる。
 // これが終わる前に次の試行が同じファイルに書き始めると、後の試行のページが書きかけのまま
 // 残る。そのため、呼び出し元は次の試行を始める前に release を呼んで待つ。
 //
-// OggWriter にファイルを渡さない (fd を設定しない)。OggWriter.Close には、最後のページを
+// OggWriter にファイルを渡さない (fd を設定しない)。 OggWriter.Close には、最後のページを
 // EOS に書き直す writeEndOfStreamPage を呼ぶ処理を渡す。ファイルの読み書きは
 // writeEndOfStreamPage が行う。
 func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelCount uint16, oggFile *os.File, header soraHeader) (io.ReadCloser, func(), error) {
@@ -780,7 +780,7 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 	// コンテキストが閉じられたときに oggWriter を閉じる
 	closeOnDone(ctx, oggWriter)
 
-	// 音声を書き込む goroutine が、EOS のページの書き直しまで終えたときに閉じる
+	// 音声を書き込む goroutine が、 EOS のページの書き直しまで終えたときに閉じる
 	writerDone := make(chan struct{})
 
 	// release を呼んだときに閉じる。書き込みの goroutine が opusCh の受信で止まっている
@@ -790,7 +790,7 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 	// この pipe の書き手を、1 回だけ閉じ、書き込みの goroutine の終了を待つ
 	//
 	// 書き込みの goroutine は、音声の受信と pipe への書き込みのどちらかで止まっている場合がある。
-	// そのため、読み手も閉じ、released を閉じて書き込みの goroutine に終了を伝える。
+	// そのため、読み手も閉じ、 released を閉じて書き込みの goroutine に終了を伝える。
 	var releaseOnce sync.Once
 	release := func() {
 		releaseOnce.Do(func() {
@@ -807,10 +807,10 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 	//
 	// ファイルと pipe の両方に書く。ファイルへの書き込みが成功した後に pipe への書き込みが
 	// 失敗した場合、ファイルにはページが丸ごと残っている。この場合に書き込みを失敗として
-	// OggWriter に伝えると、最後のページの記録が取り消され、EOS のページが書かれないまま
-	// ファイルにページが残る。次の試行のページは、EOS の無いページの後ろに続くことになる。
-	// そのため、ファイルへの書き込みが成功していれば、pipe への書き込みが失敗しても
-	// OggWriter には成功として伝え、pipe の失敗は書き込みの goroutine に別に伝える。
+	// OggWriter に伝えると、最後のページの記録が取り消され、 EOS のページが書かれないまま
+	// ファイルにページが残る。次の試行のページは、 EOS の無いページの後ろに続くことになる。
+	// そのため、ファイルへの書き込みが成功していれば、 pipe への書き込みが失敗しても
+	// OggWriter には成功として伝え、 pipe の失敗は書き込みの goroutine に別に伝える。
 	var pageWriter io.Writer
 	var pipeWriteFailed error
 	if oggFile != nil {
@@ -821,8 +821,8 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 
 	// 最後のページを EOS に書き直す処理
 	//
-	// ファイルは試行をまたいで使い続けるため、OggWriter にファイルを渡さず (fd を設定せず)、
-	// 書き直すページの値もこの関数側で記録する。oggFile が nil でない場合は、OggWriter.Close に
+	// ファイルは試行をまたいで使い続けるため、 OggWriter にファイルを渡さず (fd を設定せず)、
+	// 書き直すページの値もこの関数側で記録する。 oggFile が nil でない場合は、 OggWriter.Close に
 	// writeEndOfStreamPage を呼ぶ処理を渡す。ファイルの読み書きは writeEndOfStreamPage が行う。
 	var lastPage *oggPage
 	var writeEndOfStream func() error
@@ -842,10 +842,10 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 		}
 		// この試行の EOS の書き直しを任せる
 		//
-		// この関数は OggWriter に fd を設定しない。writeEndOfStream を設定しない場合、
+		// この関数は OggWriter に fd を設定しない。 writeEndOfStream を設定しない場合、
 		// OggWriter.Close は書き込み先 (oggPageWriter) に Close メソッドがないため、
 		// 何もせずに戻る。最後のページを EOS に書き直す writeEndOfStreamPage を
-		// 実行させるために、Close を呼ぶ前にここで設定しておく。
+		// 実行させるために、 Close を呼ぶ前にここで設定しておく。
 		o.writeEndOfStream = writeEndOfStream
 		defer func() {
 			// 最後に書き込みに成功したページを記録しておく
@@ -854,8 +854,8 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 			if lastPage != nil {
 				offset, err := oggFile.Seek(0, io.SeekCurrent)
 				if err != nil {
-					// 記録できない場合は、EOS のページを書き直せない
-					// エラーを捨てると、EOS のページが書かれなかったことに気づけないため記録する
+					// 記録できない場合は、 EOS のページを書き直せない
+					// エラーを捨てると、 EOS のページが書かれなかったことに気づけないため記録する
 					zlog.Error().
 						Err(err).
 						Str("channel_id", header.SoraChannelID).
@@ -976,18 +976,18 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 // oggPageWriter は、ファイルと pipe の両方にページを書く writer
 //
 // ファイルへの書き込みが成功した後に pipe への書き込みが失敗した場合、ファイルには
-// ページが丸ごと残っている。OggWriter には成功として伝え、pipe の失敗は pipeErr に
+// ページが丸ごと残っている。 OggWriter には成功として伝え、 pipe の失敗は pipeErr に
 // 記録する。ファイルへの書き込みが失敗した場合は、そのエラーを OggWriter に伝える。
 type oggPageWriter struct {
 	// file は、ページを書くファイル
 	file *os.File
 	// pipe は、ページを書く pipe
 	pipe io.Writer
-	// pipeErr は、pipe への書き込みの失敗を記録する先
+	// pipeErr は、 pipe への書き込みの失敗を記録する先
 	pipeErr *error
 }
 
-// Write は、ページをファイルと pipe に順に書き、OggWriter に返すエラーを決める
+// Write は、ページをファイルと pipe に順に書き、 OggWriter に返すエラーを決める
 func (w *oggPageWriter) Write(p []byte) (int, error) {
 	// ファイルへの書き込みが失敗した場合は、書き込みの失敗として扱う
 	if _, err := w.file.Write(p); err != nil {
@@ -995,7 +995,7 @@ func (w *oggPageWriter) Write(p []byte) (int, error) {
 	}
 
 	// ファイルにはページが丸ごと書けている
-	// pipe への書き込みが失敗しても、OggWriter には成功として伝える
+	// pipe への書き込みが失敗しても、 OggWriter には成功として伝える
 	if _, err := w.pipe.Write(p); err != nil {
 		*w.pipeErr = err
 	}
@@ -1008,16 +1008,16 @@ type opus struct {
 	Err     error
 }
 
-// oggPage は、OggWriter が最後に書き込みに成功したページの値
+// oggPage は、 OggWriter が最後に書き込みに成功したページの値
 //
-// 試行ごとの OggWriter はファイルを閉じないため、EOS のページの書き直しは、
+// 試行ごとの OggWriter はファイルを閉じないため、 EOS のページの書き直しは、
 // ファイルを共有しているこのパッケージの関数で行う。そのために必要な値を記録する。
 type oggPage struct {
-	// written が false の場合は、書き込みに成功したページがなく、EOS の書き直しをしない
+	// written が false の場合は、書き込みに成功したページがなく、 EOS の書き直しをしない
 	written bool
 	// fileOffset は、ページを書いた直後の位置。次のページはここから書かれる
 	fileOffset int64
-	// payloadSize は、createPage に渡したペイロードの長さ。
+	// payloadSize は、 createPage に渡したペイロードの長さ。
 	// 最後のページが OpusHead や OpusTags の場合は、その長さになる
 	payloadSize int
 	// index は、試行ごとの OggWriter がページに振る番号
@@ -1025,7 +1025,7 @@ type oggPage struct {
 	// granulePos は、音声のページでは previousGranulePosition の値。
 	// ID ヘッダーとコメントヘッダーのページでは 0 になる
 	granulePos uint64
-	// headerType は、ページのヘッダーの種別。ID ヘッダーは BOS (0x02)、
+	// headerType は、ページのヘッダーの種別。 ID ヘッダーは BOS (0x02)、
 	// コメントヘッダーと音声のページは 0x00 である
 	headerType uint8
 	// serial は、その試行のストリームに振るシリアル番号
@@ -1046,7 +1046,7 @@ func writeEndOfStreamPage(f *os.File, page oggPage) error {
 	}
 
 	// ページは、ヘッダー (pageHeaderSize)、セグメントの表、ペイロードで構成される
-	// セグメントは最大 255 バイトであり、createPage と同じ式で数を求める
+	// セグメントは最大 255 バイトであり、 createPage と同じ式で数を求める
 	segmentCount := page.payloadSize/255 + 1
 	pageOffset := page.fileOffset - int64(page.payloadSize+pageHeaderSize+segmentCount)
 
@@ -1069,7 +1069,7 @@ func writeEndOfStreamPage(f *os.File, page oggPage) error {
 	}
 
 	// ページの値は、ファイルに書かれているページの値と一致させる必要がある
-	// ヘッダーの種別に EOS を足すため、BOS のページは BOS を残す
+	// ヘッダーの種別に EOS を足すため、 BOS のページは BOS を残す
 	headerType := page.headerType | pageHeaderTypeEndOfStream
 	data := createEndOfStreamPage(payload, headerType, page.granulePos, page.index, page.serial)
 

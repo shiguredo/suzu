@@ -117,8 +117,8 @@
   - Ogg ファイルはリクエストの中で 1 回だけ開き、既存のファイルには末尾へ追記する
   - 試行をまたいで同じファイルに書き続けるため、試行ごとの書き込みでファイルを閉じない
   - 1 つのファイルに、試行ごとの Ogg ストリーム (OpusHead と OpusTags) が続けて入る
-  - test と dump では、enable_ogg_file_output を有効にしても Ogg ファイルを作らない
-  - enable_ogg_file_output が無効のときや test、dump でも、sora-session-id と sora-connection-id にパスの区切り文字や ".." を含むリクエストは 500 を返す
+  - test と dump では、 enable_ogg_file_output を有効にしても Ogg ファイルを作らない
+  - enable_ogg_file_output が無効のときや test、 dump でも、 sora-session-id と sora-connection-id にパスの区切り文字や ".." を含むリクエストは 500 を返す
   - @Hexa
 
 ### misc

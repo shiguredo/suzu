@@ -142,7 +142,7 @@
  	return page
 +}
 +
-+// createEndOfStreamPage は、EOS を立てたページを作る
++// createEndOfStreamPage は、 EOS を立てたページを作る
 +//
 +// Close で最後のページを書き直すときに使う。ページの作り方は createPage と同じであり、
 +// ファイルを共有する OggWriter でも同じ値のページを作れるよう、関数として切り出す。

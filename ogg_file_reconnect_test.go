@@ -19,24 +19,24 @@ import (
 // oggOutputHandleForTest は、渡された Ogg ファイルに opus2ogg で音声を書き込む
 // サービスハンドラー
 //
-// createSpeechHandler から渡される oggFile に、opus2ogg を使って音声を書く。
-// これにより、createSpeechHandler を通した Ogg ファイルの寿命と、同じファイル名の
+// createSpeechHandler から渡される oggFile に、 opus2ogg を使って音声を書く。
+// これにより、 createSpeechHandler を通した Ogg ファイルの寿命と、同じファイル名の
 // リクエストのやり直しの振る舞いを確認できる。
 type oggOutputHandleForTest struct{}
 
 // Handle は、渡された Ogg ファイルに、音声の channel から受信した音声を書き込む
 //
-// 音声は、リクエストのボディから音声の channel に流れる。body が終わると音声の channel が
-// 閉じられ、opus2ogg は残りを書き終えて reader を閉じる。
+// 音声は、リクエストのボディから音声の channel に流れる。 body が終わると音声の channel が
+// 閉じられ、 opus2ogg は残りを書き終えて reader を閉じる。
 func (h *oggOutputHandleForTest) Handle(ctx context.Context, opusCh chan opus, oggFile *os.File, header soraHeader) (*io.PipeReader, func(), error) {
-	// createSpeechHandler が開いた Ogg ファイルに、opus2ogg で音声を書く
+	// createSpeechHandler が開いた Ogg ファイルに、 opus2ogg で音声を書く
 	oggReader, release, err := opus2ogg(ctx, opusCh, 48000, 1, oggFile, header)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// 結果として、Ogg のデータをそのまま流す reader を返す
-	// Ogg のデータを読み切ると、reader を閉じる
+	// 結果として、 Ogg のデータをそのまま流す reader を返す
+	// Ogg のデータを読み切ると、 reader を閉じる
 	r, w := io.Pipe()
 	go func() {
 		_, _ = io.Copy(w, oggReader)
@@ -53,7 +53,7 @@ func (h *oggOutputHandleForTest) IsRetryTarget(any) bool { return false }
 // TestCreateSpeechHandlerKeepsAudioOnReconnect は、同じ sora-session-id と sora-connection-id で
 // createSpeechHandler を 2 回通したときに、1 回目のリクエストの音声が残ることを確認する
 //
-// 接続し直しでは、createSpeechHandler が同じ名前で Ogg ファイルを開き直す。ファイルを
+// 接続し直しでは、 createSpeechHandler が同じ名前で Ogg ファイルを開き直す。ファイルを
 // 切り詰めずに末尾へ追記することで、1 回目の音声が残る。
 func TestCreateSpeechHandlerKeepsAudioOnReconnect(t *testing.T) {
 	oggDir := t.TempDir()
@@ -114,18 +114,18 @@ func TestCreateSpeechHandlerKeepsAudioOnReconnect(t *testing.T) {
 
 }
 
-// waitOrderHandleForTest は、release が待たされるあいだファイルが閉じられないことを
+// waitOrderHandleForTest は、 release が待たされるあいだファイルが閉じられないことを
 // 確認するためのサービスハンドラー
 //
-// Handle は、すぐに EOF になる reader と、releaseGate が閉じられるまで戻らない release を返す。
-// createSpeechHandler がファイルを閉じる前に release を呼ぶことを、release の呼び出し中に
+// Handle は、すぐに EOF になる reader と、 releaseGate が閉じられるまで戻らない release を返す。
+// createSpeechHandler がファイルを閉じる前に release を呼ぶことを、 release の呼び出し中に
 // ファイルが開いたままであることで確認できる。
 type waitOrderHandleForTest struct {
-	// releaseStarted は、release が呼ばれたときに閉じる
+	// releaseStarted は、 release が呼ばれたときに閉じる
 	releaseStarted chan struct{}
-	// releaseGate は、release が戻ってよいときに閉じる
+	// releaseGate は、 release が戻ってよいときに閉じる
 	releaseGate chan struct{}
-	// once は、releaseStarted を 1 回だけ閉じるためのもの
+	// once は、 releaseStarted を 1 回だけ閉じるためのもの
 	once sync.Once
 }
 
@@ -144,7 +144,7 @@ func (h *waitOrderHandleForTest) GetRetryCount() int     { return 0 }
 func (h *waitOrderHandleForTest) ResetRetryCount() int   { return 0 }
 func (h *waitOrderHandleForTest) IsRetryTarget(any) bool { return false }
 
-// TestCreateSpeechHandlerClosesFileAfterRelease は、Ogg ファイルが、
+// TestCreateSpeechHandlerClosesFileAfterRelease は、 Ogg ファイルが、
 // 書き込みの goroutine の終了を待つ release が戻ってから閉じられることを確認する
 //
 // ファイルを閉じるのは release より前であってはならない。閉じるのが release より前だと、

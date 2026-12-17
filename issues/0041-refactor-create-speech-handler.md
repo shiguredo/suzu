@@ -17,8 +17,8 @@
 - リトライの待ちに `goto retry` を使い、試行の closure の外側で `continue` している (closure の中で select から外側のループに `continue` しているのではない)。
 - 試行の closure の `defer` で `cancelServiceHandler()` と `reader.Close()` を呼んでいる。`release` は closure の `defer` では呼んでいない。
 - Ogg ファイルは、`createSpeechHandler` がリクエストの中で 1 回だけ開き (`openOggFile`)、リクエストの終了時に `defer` で閉じる (その間、同じファイル名のリクエストは `lockOggFile` で排他する)。試行の closure にはファイルを開く処理も閉じる処理もない。
-  - `Handle` が返す `release` は、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。試行の closure は `Handle` が返した `release` を `waitWriterDone` に記録し、closure が戻った後に `waitWriterDone` を呼ぶ。リトライする場合とリクエストの終了時に呼び、ファイルの末尾を確定させてから次へ進む。
-  - ファイルを閉じる `defer` は、`waitWriterDone` を呼んでから `closeOggFile()` を呼ぶ。closure の `defer` の実行順には頼らず、書き込みの goroutine が終わってからファイルを閉じる。
+  - `Handle` が返す `release` は、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。試行の closure は `Handle` が返した `release` を `waitWriterDone` に記録し、 closure が戻った後に `waitWriterDone` を呼ぶ。リトライする場合とリクエストの終了時に呼び、ファイルの末尾を確定させてから次へ進む。
+  - ファイルを閉じる `defer` は、`waitWriterDone` を呼んでから `closeOggFile()` を呼ぶ。 closure の `defer` の実行順には頼らず、書き込みの goroutine が終わってからファイルを閉じる。
 - エラーの判定が壊れやすい。
   - `SuzuError` の判定は `err.(*SuzuError)` の型アサーションで、`SuzuConfError` の判定は `errors.As` で、書き方がそろっていない。
   - `ErrServerDisconnected` の分岐は、`err.(interface{ Unwrap() []error })` を ok を確認せずに型アサーションし、`errs[0]` を元のエラーとみなしている。現在の生成元はすべて `errors.Join(err, ErrServerDisconnected)` で、元のエラーが 1 番目にあるため安全だが、`fmt.Errorf("%w", ...)` で包む実装が入ると型アサーションが失敗して panic する。`Unwrap()` が空のスライスを返した場合も `errs[0]` で panic する。
@@ -49,4 +49,4 @@
 - `errors.As` / `errors.Is` で包まれたエラーを判定でき、`ErrServerDisconnected` の元のエラーを取り出す処理が panic しない。
 - `retry interrupted` が `errors.Is` で判定できる sentinel になっており、エラーの文言が `retry interrupted` のままである。
 - `handler.go` の該当するログで `Str("channel_id", ...)` と `Str("connection_id", ...)` を繰り返していない。
-- 試行ごとの関数に切り出しても、Ogg ファイルは `createSpeechHandler` がリクエストの中で 1 回だけ開き、リクエストの終了時に閉じる (試行ごとに開き直したり閉じたりしない)。`release` は試行の終了時 (リトライする場合とリクエストの終了時) に呼び、書き込みの goroutine が EOS のページの書き直しを終えるまで待つ。ファイルを閉じる `defer` は、`release` を待ってからファイルを閉じる。
+- 試行ごとの関数に切り出しても、 Ogg ファイルは `createSpeechHandler` がリクエストの中で 1 回だけ開き、リクエストの終了時に閉じる (試行ごとに開き直したり閉じたりしない)。`release` は試行の終了時 (リトライする場合とリクエストの終了時) に呼び、書き込みの goroutine が EOS のページの書き直しを終えるまで待つ。ファイルを閉じる `defer` は、`release` を待ってからファイルを閉じる。

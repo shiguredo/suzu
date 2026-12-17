@@ -81,7 +81,7 @@ func (h *TestHandler) IsRetryTarget(any) bool {
 
 // Handle は受信した音声をそのまま結果として返す
 //
-// test は音声を Ogg に変換しないため、Ogg ファイルの保存先は使わない。
+// test は音声を Ogg に変換しないため、 Ogg ファイルの保存先は使わない。
 func (h *TestHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, _ soraHeader) (*io.PipeReader, func(), error) {
 	r, w := io.Pipe()
 

@@ -19,14 +19,14 @@ var (
 type serviceHandlerInterface interface {
 	// Handle は外部サービスに接続して音声を送る
 	//
-	// oggFile は、createSpeechHandler が開いた音声の保存先の Ogg ファイルであり、
+	// oggFile は、 createSpeechHandler が開いた音声の保存先の Ogg ファイルであり、
 	// 保存しない場合は nil になる。実装は、このファイルを開き直したり閉じたりしない。
 	//
 	// 戻り値の release は、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。
 	// Handle は、成功して接続を保ったまま戻る場合は release を呼ばずに返し、
 	// createSpeechHandler が試行の終了時 (リトライする場合とリクエストの終了時) に release を呼ぶ。
-	// 接続を続けられない場合は、Handle が release を呼んでから戻る。
-	// release が nil の場合は、createSpeechHandler は何もしない。
+	// 接続を続けられない場合は、 Handle が release を呼んでから戻る。
+	// release が nil の場合は、 createSpeechHandler は何もしない。
 	Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, func(), error)
 	UpdateRetryCount() int
 	GetRetryCount() int
