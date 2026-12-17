@@ -979,23 +979,17 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 // ページが丸ごと残っている。 OggWriter には成功として伝え、 pipe の失敗は pipeErr に
 // 記録する。ファイルへの書き込みが失敗した場合は、そのエラーを OggWriter に伝える。
 type oggPageWriter struct {
-	// file は、ページを書くファイル
-	file *os.File
-	// pipe は、ページを書く pipe
-	pipe io.Writer
-	// pipeErr は、 pipe への書き込みの失敗を記録する先
+	file    *os.File
+	pipe    io.Writer
 	pipeErr *error
 }
 
 // Write は、ページをファイルと pipe に順に書き、 OggWriter に返すエラーを決める
 func (w *oggPageWriter) Write(p []byte) (int, error) {
-	// ファイルへの書き込みが失敗した場合は、書き込みの失敗として扱う
 	if _, err := w.file.Write(p); err != nil {
 		return 0, err
 	}
 
-	// ファイルにはページが丸ごと書けている
-	// pipe への書き込みが失敗しても、 OggWriter には成功として伝える
 	if _, err := w.pipe.Write(p); err != nil {
 		*w.pipeErr = err
 	}
