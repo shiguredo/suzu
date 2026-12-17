@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -547,6 +548,73 @@ func TestServerOggFileOutput(t *testing.T) {
 	assert.Equal(t, []string{"test-session-id-test-connection-id.ogg"}, names)
 }
 
+// TestServerOggFileOutputForServices は、 Ogg ファイルを開くのが音声を Ogg に変換する
+// サービスだけであることを確認する
+//
+// createSpeechHandler はサービス種別によらず 1 つの関数であるため、 test と dump でも
+// ファイルを開くと、何も書かれていない空のファイルが ogg_dir に残る。
+// 外部サービスには接続しないよう、音声を送らずにボディを終える経路で確認する。
+func TestServerOggFileOutputForServices(t *testing.T) {
+	testCases := []struct {
+		// service は、テストするサービス種別
+		service string
+		// createsFile は、 ogg_dir に Ogg ファイルが作られるか
+		createsFile bool
+	}{
+		{service: "test", createsFile: false},
+		{service: "dump", createsFile: false},
+		{service: "aws", createsFile: true},
+		{service: "awsv2", createsFile: true},
+		{service: "gcp", createsFile: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.service, func(t *testing.T) {
+			// 音声を送らずにボディを終えると、最初の音声の受信で io.EOF になり、
+			// 外部サービスへの接続の前に終わる。そのため外部サービスには接続しない。
+			// それでも AWS の SDK が実在の環境を読まないよう、 AWS の環境変数だけはテスト用の値にする
+			setAwsEnvForTest(t, startSilentServerForTest(t))
+
+			config := Config{
+				ListenAddr: "127.0.0.1",
+				AwsRegion:  "us-east-1",
+				// 無音パケットを挿入すると音声が流れ、外部サービスへの接続に進むため無効にする
+				DisableSilentPacket: true,
+				EnableOggFileOutput: true,
+				OggDir:              t.TempDir(),
+			}
+
+			s, err := NewServer(&config, tc.service)
+			if err != nil {
+				t.Fatalf("サーバーの生成に失敗した: %v", err)
+			}
+
+			mux := http.NewServeMux()
+			handleRoute(mux, http.MethodPost, "/speech", s.createSpeechHandler(tc.service, nil), false)
+			handler := newMainHandler(mux, true)
+
+			// 音声を送らずにボディを終える
+			handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(http.NoBody))
+
+			entries, err := os.ReadDir(config.OggDir)
+			if err != nil {
+				t.Fatalf("Ogg ファイルの出力先の読み込みに失敗した: %v", err)
+			}
+
+			if !tc.createsFile {
+				assert.Empty(t, entries, "Ogg ファイルの出力先のファイル")
+				return
+			}
+
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			assert.Equal(t, []string{"test-session-id-test-connection-id.ogg"}, names)
+		})
+	}
+}
+
 // sora-session-id にパスの区切り文字や ".." を含む値が指定された場合は、ogg_dir の外にファイルを作成しない
 // 修正前は ogg_dir の親ディレクトリに escaped-x.ogg が作成されていた
 func TestServerOggFileOutputWithInvalidFileName(t *testing.T) {
@@ -596,8 +664,9 @@ func TestServerOggFileOutputWithInvalidFileName(t *testing.T) {
 		t.Fatalf("レスポンスボディの読み込みに失敗した: %v", err)
 	}
 
-	// opus2ogg がファイル名の検証で失敗するため、レスポンスヘッダーを送信する前のエラーとして扱われ、
-	// アダプターが 500 と message だけの JSON を返す (writeJSONError は末尾に改行を付ける)
+	// createSpeechHandler が呼ぶ oggFilePath のファイル名の検証で失敗するため、レスポンスヘッダーを
+	// 送信する前のエラーとして扱われ、アダプターが 500 と message だけの JSON を返す
+	// (writeJSONError は末尾に改行を付ける)
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 	assert.Equal(t, "{\"message\":\"Internal Server Error\"}\n", string(body))
 
@@ -666,4 +735,64 @@ func TestServerWithTrailingSlashRemovalAndOptionsResponseDisabled(t *testing.T) 
 		assert.Equal(t, tc.statusCode, resp.StatusCode, "%s %s のステータスコード", tc.method, tc.path)
 		assert.Equal(t, tc.allow, resp.Header.Get("Allow"), "%s %s の Allow ヘッダー", tc.method, tc.path)
 	}
+}
+
+// TestServerOggFileOutputDisabledWithInvalidFileName は、 Ogg ファイルの出力が無効でも、
+// sora-session-id や sora-connection-id にパスの区切り文字を含むリクエストは 500 になることを確認する
+//
+// ファイル名の検証は、ファイルを開くかどうかによらず createSpeechHandler が呼ぶ oggFilePath で行う
+func TestServerOggFileOutputDisabledWithInvalidFileName(t *testing.T) {
+	// ogg_dir は使わないが、存在しないディレクトリを指定しても検証で失敗することを確かめるため、
+	// 出力を無効にした状態でも ogg_dir を指定する
+	oggDir := t.TempDir()
+
+	config := Config{
+		ListenAddr: "127.0.0.1",
+		// Config をリテラルで作ると無音パケットの間隔が 0 になり、空のボディでも無音パケットを受信して外部サービスへの接続に進む場合がある
+		// そのため無音パケットを挿入しないようにする
+		DisableSilentPacket: true,
+		EnableOggFileOutput: false,
+		OggDir:              oggDir,
+	}
+
+	s, err := NewServer(&config, "aws")
+	if err != nil {
+		t.Fatalf("サーバーの生成に失敗した: %v", err)
+	}
+	mainURL := serveForTest(t, s.mainServer)
+
+	h2cClient := newH2CClientForTest(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, mainURL+"/speech", http.NoBody)
+	if err != nil {
+		t.Fatalf("リクエストの生成に失敗した: %v", err)
+	}
+	req.Header.Set("sora-channel-id", "test-channel-id")
+	// ogg_dir の親ディレクトリを指す値を指定する
+	req.Header.Set("sora-session-id", "../escaped")
+	req.Header.Set("sora-connection-id", "x")
+	// aws サービスが対応している言語コードを指定する
+	req.Header.Set("sora-audio-streaming-language-code", "ja-JP")
+
+	resp, err := h2cClient.Do(req)
+	if err != nil {
+		t.Fatalf("リクエストに失敗した: %v", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("レスポンスボディの読み込みに失敗した: %v", err)
+	}
+
+	// ファイル名の検証は出力の有効無効によらず行うため、500 と message だけの JSON を返す
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, "{\"message\":\"Internal Server Error\"}\n", string(body))
+
+	// ogg_dir にファイルが作成されていないこと
+	entries, err := os.ReadDir(oggDir)
+	if err != nil {
+		t.Fatalf("Ogg ファイルの出力先の読み込みに失敗した: %v", err)
+	}
+	assert.Empty(t, entries)
 }

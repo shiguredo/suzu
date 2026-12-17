@@ -486,8 +486,8 @@ func NewConnectErrorTestHandlerFactory(code int, message string) newServiceHandl
 	}
 }
 
-func (h *ConnectErrorTestHandler) Handle(context.Context, chan opus, soraHeader) (*io.PipeReader, error) {
-	return nil, &SuzuError{
+func (h *ConnectErrorTestHandler) Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, func(), error) {
+	return nil, nil, &SuzuError{
 		Code:    h.code,
 		Message: h.message,
 	}

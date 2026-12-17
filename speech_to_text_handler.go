@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 
@@ -122,17 +123,27 @@ func (h *SpeechToTextHandler) IsRetryTarget(args any) bool {
 	return false
 }
 
-func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, header soraHeader) (*io.PipeReader, error) {
+// Handle は Google Cloud Speech-to-Text に接続して音声を送る
+//
+// oggFile は Ogg ファイルの保存先であり、保存しない場合は nil になる。
+// oggFile に書くのは opus2ogg であり、ここではファイルを閉じない。
+func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, oggFile *os.File, header soraHeader) (*io.PipeReader, func(), error) {
 	stt := NewSpeechToText(h.Config, h.LanguageCode, int32(h.SampleRate), int32(h.ChannelCount))
 
-	packetReader, err := opus2ogg(ctx, opusCh, h.SampleRate, h.ChannelCount, h.Config, header)
+	packetReader, release, err := opus2ogg(ctx, opusCh, h.SampleRate, h.ChannelCount, oggFile, header)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
+	// Start に失敗した場合は、この試行の書き込みの goroutine を終わらせてから戻る
+	//
+	// Start に成功した場合は、 reader を送信の goroutine に渡す。その goroutine が受信を
+	// 終えた時点で reader を閉じ、書き込みの goroutine も終わる。次の試行を始める前に
+	// 書き込みの goroutine の終了を待てるよう、 release を呼び出し元に返す。
 	speechStream, err := stt.Start(ctx, packetReader, header)
 	if err != nil {
-		return nil, err
+		release()
+		return nil, nil, err
 	}
 	stream := speechStream.Stream
 
@@ -269,5 +280,5 @@ func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, head
 		}
 	}()
 
-	return r, nil
+	return r, release, nil
 }

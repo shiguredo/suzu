@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"golang.org/x/exp/slices"
@@ -16,7 +17,18 @@ var (
 )
 
 type serviceHandlerInterface interface {
-	Handle(context.Context, chan opus, soraHeader) (*io.PipeReader, error)
+	// Handle は音声を受けて結果を返す。外部サービスに接続するサービスでは、
+	// 外部サービスへの音声の送信と結果の受信を行う。
+	//
+	// oggFile は、 createSpeechHandler が開いた音声の保存先の Ogg ファイルであり、
+	// 保存しない場合は nil になる。実装は、このファイルを開き直したり閉じたりしない。
+	//
+	// 戻り値の release は、音声を書き込む goroutine が EOS のページの書き直しを終えるまで待つ。
+	// Handle は、成功して接続を保ったまま戻る場合は release を呼ばずに返し、
+	// createSpeechHandler が試行の終了時 (リトライする場合とリクエストの終了時) に release を呼ぶ。
+	// 接続を続けられない場合は、 Handle が release を呼んでから戻る。
+	// release が nil の場合は、 createSpeechHandler は何もしない。
+	Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, func(), error)
 	UpdateRetryCount() int
 	GetRetryCount() int
 	ResetRetryCount() int
