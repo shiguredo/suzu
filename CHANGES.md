@@ -119,6 +119,8 @@
   - 1 つのファイルに、試行ごとの Ogg ストリーム (OpusHead と OpusTags) が続けて入る
   - test と dump では、 enable_ogg_file_output を有効にしても Ogg ファイルを作らない
   - enable_ogg_file_output が無効のときや test、 dump でも、 sora-session-id と sora-connection-id にパスの区切り文字や ".." を含むリクエストは 500 を返す
+  - 同じファイル名のリクエストが重なった場合は、先のリクエストの処理が終わるまで待つ
+  - ファイルへの書き込みの後に pipe への書き込みが失敗した場合でも、最後のページを EOS として書き直す
   - @Hexa
 
 ### misc

@@ -65,12 +65,15 @@ func TestCreateSpeechHandlerKeepsAudioOnReconnect(t *testing.T) {
 	}
 
 	// aws のサービスハンドラーを、テスト用のハンドラーに置き換える
+	//
+	// テストの途中で失敗しても戻すよう、 defer で戻す
+	NewServiceHandlerFuncs.register("aws", func(Config, string, string, uint32, uint16, string, any) serviceHandlerInterface {
+		return &oggOutputHandleForTest{}
+	})
+	defer NewServiceHandlerFuncs.register("aws", NewAmazonTranscribeV2Handler)
+
 	payloads := [][]byte{{0xFC, 0xFF, 0x01}, {0xFC, 0xFF, 0x02}}
 	for i, payload := range payloads {
-		NewServiceHandlerFuncs.register("aws", func(Config, string, string, uint32, uint16, string, any) serviceHandlerInterface {
-			return &oggOutputHandleForTest{}
-		})
-
 		s, err := NewServer(&config, "aws")
 		require.NoError(t, err, "サーバーの生成 (%d 回目)", i+1)
 
@@ -82,7 +85,6 @@ func TestCreateSpeechHandlerKeepsAudioOnReconnect(t *testing.T) {
 		// ボディに音声を 1 つ入れる
 		handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(bytes.NewReader(payload)))
 	}
-	NewServiceHandlerFuncs.register("aws", NewAmazonTranscribeV2Handler)
 
 	path := oggFilePathForCloseTest(t, oggDir, soraHeader{
 		SoraSessionID:    "test-session-id",
@@ -108,6 +110,10 @@ func TestCreateSpeechHandlerKeepsAudioOnReconnect(t *testing.T) {
 	require.Len(t, audioPages, 2, "音声のページ")
 	assert.Equal(t, payloads[0], audioPages[0].Payload, "1 回目の音声のペイロード")
 	assert.Equal(t, payloads[1], audioPages[1].Payload, "2 回目の音声のペイロード")
+
+	// 各リクエストの音声のページは、 EOS になっている
+	assert.NotZero(t, audioPages[0].HeaderType&pageHeaderTypeEndOfStream, "1 回目の音声のページの EOS")
+	assert.NotZero(t, audioPages[1].HeaderType&pageHeaderTypeEndOfStream, "2 回目の音声のページの EOS")
 
 	// リクエストの終了後に、ファイルのディスクリプタが閉じられている
 	assert.False(t, isFileOpenForCloseTest(t, path), "Ogg ファイルのファイルディスクリプタ")

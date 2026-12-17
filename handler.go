@@ -842,10 +842,11 @@ func opus2ogg(ctx context.Context, opusCh chan opus, sampleRate uint32, channelC
 		}
 		// この試行の EOS の書き直しを任せる
 		//
-		// この関数は OggWriter に fd を設定しない。 writeEndOfStream を設定しない場合、
-		// OggWriter.Close は書き込み先 (oggPageWriter) に Close メソッドがないため、
-		// 何もせずに戻る。最後のページを EOS に書き直す writeEndOfStreamPage を
-		// 実行させるために、 Close を呼ぶ前にここで設定しておく。
+		// この関数は OggWriter に fd を設定しない。 writeEndOfStream を設定した場合は、
+		// OggWriter.Close がこの処理を呼んで戻る (fd も stream も触れない)。
+		// oggFile が nil のときは writeEndOfStream が nil であり、その場合は書き込み先の
+		// pipe の書き手 (io.Closer) を閉じて戻る。最後のページを EOS に書き直すために、
+		// Close を呼ぶ前にここで設定しておく。
 		o.writeEndOfStream = writeEndOfStream
 		defer func() {
 			// 最後に書き込みに成功したページを記録しておく

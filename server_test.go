@@ -736,3 +736,63 @@ func TestServerWithTrailingSlashRemovalAndOptionsResponseDisabled(t *testing.T) 
 		assert.Equal(t, tc.allow, resp.Header.Get("Allow"), "%s %s の Allow ヘッダー", tc.method, tc.path)
 	}
 }
+
+// TestServerOggFileOutputDisabledWithInvalidFileName は、Ogg ファイルの出力が無効でも、
+// sora-session-id や sora-connection-id にパスの区切り文字を含むリクエストは 500 になることを確認する
+//
+// ファイル名の検証は、ファイルを開くかどうかによらず createSpeechHandler が呼ぶ oggFilePath で行う
+func TestServerOggFileOutputDisabledWithInvalidFileName(t *testing.T) {
+	// ogg_dir は使わないが、存在しないディレクトリを指定しても検証で失敗することを確かめるため、
+	// 出力を無効にした状態でも ogg_dir を指定する
+	oggDir := t.TempDir()
+
+	config := Config{
+		ListenAddr: "127.0.0.1",
+		// Config をリテラルで作ると無音パケットの間隔が 0 になり、空のボディでも無音パケットを受信して外部サービスへの接続に進む場合がある
+		// そのため無音パケットを挿入しないようにする
+		DisableSilentPacket: true,
+		EnableOggFileOutput: false,
+		OggDir:              oggDir,
+	}
+
+	s, err := NewServer(&config, "aws")
+	if err != nil {
+		t.Fatalf("サーバーの生成に失敗した: %v", err)
+	}
+	mainURL := serveForTest(t, s.mainServer)
+
+	h2cClient := newH2CClientForTest(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, mainURL+"/speech", http.NoBody)
+	if err != nil {
+		t.Fatalf("リクエストの生成に失敗した: %v", err)
+	}
+	req.Header.Set("sora-channel-id", "test-channel-id")
+	// ogg_dir の親ディレクトリを指す値を指定する
+	req.Header.Set("sora-session-id", "../escaped")
+	req.Header.Set("sora-connection-id", "x")
+	// aws サービスが対応している言語コードを指定する
+	req.Header.Set("sora-audio-streaming-language-code", "ja-JP")
+
+	resp, err := h2cClient.Do(req)
+	if err != nil {
+		t.Fatalf("リクエストに失敗した: %v", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("レスポンスボディの読み込みに失敗した: %v", err)
+	}
+
+	// ファイル名の検証は出力の有効無効によらず行うため、500 と message だけの JSON を返す
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, "{\"message\":\"Internal Server Error\"}\n", string(body))
+
+	// ogg_dir にファイルが作成されていないこと
+	entries, err := os.ReadDir(oggDir)
+	if err != nil {
+		t.Fatalf("Ogg ファイルの出力先の読み込みに失敗した: %v", err)
+	}
+	assert.Empty(t, entries)
+}

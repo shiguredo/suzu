@@ -20,7 +20,7 @@
  )
  
  const (
-@@ -42,6 +42,23 @@
+@@ -42,6 +42,24 @@
  	previousGranulePosition uint64
  	previousTimestamp       uint32
  	lastPayloadSize         int
@@ -37,14 +37,15 @@
 +
 +	// writeEndOfStream は、最後に書き込みに成功したページを EOS に書き直す処理
 +	//
-+	// nil の場合は fd に書き直して閉じる。ファイルを複数の OggWriter で共有する場合
-+	// (1 つのファイルに接続の試行ごとの Ogg を続けて書く場合) は、閉じずに EOS だけを
-+	// 書き直す処理を設定する。
++	// nil の場合、fd が設定されていれば fd に書き直して閉じる。fd が nil の場合は
++	// fd には触れず、stream が io.Closer なら stream を閉じる。
++	// ファイルを複数の OggWriter で共有する場合 (1 つのファイルに接続の試行ごとの Ogg を
++	// 続けて書く場合) は、閉じずに EOS だけを書き直す処理を設定する。
 +	writeEndOfStream func() error
  }
  
  // New builds a new OGG Opus writer
-@@ -58,6 +75,31 @@
+@@ -58,6 +76,31 @@
  	return writer, nil
  }
  
@@ -76,7 +77,7 @@
  // NewWith initialize a new OGG Opus writer with an io.Writer output
  func NewWith(out io.Writer, sampleRate uint32, channelCount uint16) (*OggWriter, error) {
  	if out == nil {
-@@ -68,7 +110,7 @@
+@@ -68,7 +111,7 @@
  		stream:        out,
  		sampleRate:    sampleRate,
  		channelCount:  channelCount,
@@ -85,7 +86,7 @@
  		checksumTable: generateChecksumTable(),
  
  		// Timestamp and Granule MUST start from 1
-@@ -120,8 +162,13 @@
+@@ -120,8 +163,13 @@
  
  	// Reference: https://tools.ietf.org/html/rfc7845.html#page-6
  	// RFC specifies that the ID Header page should have a granule position of 0 and a Header Type set to 2 (StartOfStream)
@@ -99,7 +100,7 @@
  		return err
  	}
  	i.pageIndex++
-@@ -134,8 +181,10 @@
+@@ -134,8 +182,10 @@
  	binary.LittleEndian.PutUint32(oggCommentHeader[17:], 0) // User Comment List Length
  
  	// RFC specifies that the page where the CommentHeader completes should have a granule position of 0
@@ -110,7 +111,7 @@
  		return err
  	}
  	i.pageIndex++
-@@ -147,6 +196,25 @@
+@@ -147,6 +197,25 @@
  	pageHeaderSize = 27
  )
  
@@ -136,7 +137,7 @@
  func (i *OggWriter) createPage(payload []uint8, headerType uint8, granulePos uint64, pageIndex uint32) []byte {
  	i.lastPayloadSize = len(payload)
  	nSegments := (len(payload) / 255) + 1 // A segment can be at most 255 bytes long.
-@@ -179,6 +247,19 @@
+@@ -179,6 +248,19 @@
  	binary.LittleEndian.PutUint32(page[22:], checksum) // Checksum - generating for page data and inserting at 22th position into 32 bits
  
  	return page
@@ -156,7 +157,7 @@
  }
  
  // WriteRTP adds a new packet and writes the appropriate headers for it
-@@ -205,9 +286,14 @@
+@@ -205,9 +287,14 @@
  	}
  	i.previousTimestamp = packet.Timestamp
  
@@ -172,7 +173,7 @@
  }
  
  // Close stops the recording
-@@ -217,6 +303,23 @@
+@@ -217,6 +304,23 @@
  		i.stream = nil
  	}()
  
@@ -196,7 +197,7 @@
  	// Returns no error has it may be convenient to call
  	// Close() multiple times
  	if i.fd == nil {
-@@ -227,19 +330,54 @@
+@@ -227,19 +331,54 @@
  		return nil
  	}
  

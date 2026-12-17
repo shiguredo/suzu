@@ -94,7 +94,7 @@
   - `createSpeechHandler` を通すテストで、`-service test` では `ogg_dir` にファイルが作られないことと、`-service aws` ではファイルが作られることを確認する (`server_test.go` の `TestServerOggFileOutput` と同型)。
   - `createSpeechHandler` の 2 回目の試行でも Ogg ファイルを開き直さないことを、試行ループの構造 (ファイルを開くのはループの外) と、`opus2ogg` に同じ `*os.File` を渡す上のテストで確認する。外部サービスを経由して `ErrServerDisconnected` を起こすテストは書かない (決まった方法がないため)。
   - `opus2ogg` に同じ `*os.File` を渡すテストでは、1 回目の試行を切断として中断させる。さらに、試行の後にファイルのディスクリプタが開いたままであることも確認する。試行ごとに `OggWriter` がファイルを閉じると、2 回目の試行が同じファイルに書けないためである。
-  - リクエストの終了後に、 Ogg ファイルのディスクリプタが閉じられていることを確認する。`test` と `dump` ではファイルを作らないため、この確認は `-service aws` の経路で行う。`ogg_file_close_test.go` の `waitUntilFileClosedForCloseTest` と同じく、`/dev/fd` の各エントリを開いて `Stat` し、対象のファイルとデバイスと inode が一致するエントリがなくなるまで待つ。
+  - リクエストの終了後に、 Ogg ファイルのディスクリプタが閉じられていることを確認する。`test` と `dump` ではファイルを作らないため、この確認は `-service aws` の経路で行う。`ogg_file_close_test.go` の `isFileOpenForCloseTest` で、`/dev/fd` の各エントリを開いて `Stat` し、対象のファイルとデバイスと inode が一致するエントリがなくなっていることを確認する。
 - モックやスタブは使わない。
 - 次の呼び出しを新しいシグネチャに合わせて更新する。
   - `service_handler.go` の `serviceHandlerInterface`

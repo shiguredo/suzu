@@ -24,15 +24,26 @@ func TestOpenOggFileSerializesSameFile(t *testing.T) {
 	require.NotNil(t, f1)
 
 	// 2 つ目の openOggFile は、1 つ目が解放するまで待つ
+	//
+	// 2 つ目の goroutine が openOggFile を呼ぶところまで進んだことを started で確認してから、
+	// 2 つ目がまだ戻っていないことを見る。goroutine の開始が遅れて、呼ばれる前に
+	// 「戻っていない」ことを見てしまうと、排他が無くてもテストが成功してしまう。
+	started := make(chan struct{})
 	opened2 := make(chan struct{})
 	go func() {
 		defer close(opened2)
+		close(started)
 		f2, close2, err := openOggFile(path)
 		if err == nil {
 			_ = f2
 			close2()
 		}
 	}()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("2 つ目の openOggFile の goroutine が開始しなかった")
+	}
 
 	// 1 つ目を解放する前は、2 つ目が開かないことを確認する
 	select {
@@ -135,7 +146,11 @@ func TestOpenOggFileConcurrentRequestsDoNotInterleave(t *testing.T) {
 	}
 	close(start)
 	for i := 0; i < 2; i++ {
-		<-done
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("書き込みの goroutine が終了しなかった")
+		}
 	}
 
 	data, err := os.ReadFile(path)

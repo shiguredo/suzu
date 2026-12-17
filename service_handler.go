@@ -17,7 +17,8 @@ var (
 )
 
 type serviceHandlerInterface interface {
-	// Handle は外部サービスに接続して音声を送る
+	// Handle は音声を受けて結果を返す。外部サービスに接続するサービスでは、
+	// 外部サービスへの音声の送信と結果の受信を行う。
 	//
 	// oggFile は、 createSpeechHandler が開いた音声の保存先の Ogg ファイルであり、
 	// 保存しない場合は nil になる。実装は、このファイルを開き直したり閉じたりしない。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http/httptest"
 	"os"
 	"sync/atomic"
@@ -171,4 +172,65 @@ func (b *multiPacketBodyForTest) finish() {
 	if b.once.CompareAndSwap(false, true) {
 		close(b.finished)
 	}
+}
+
+// TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure は、音声を 1 つ受け取った後に
+// Start が失敗した場合に、Handle が release を呼んで書き込みの goroutine の終了を待ってから
+// 戻ることを確認する
+//
+// Start が失敗した場合に release を呼ばずに戻ると、書き込みの goroutine が動いたままになり、
+// 同じファイルに次の試行が書き始めてしまう。
+func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
+	// Start が応答を返す前に即座に失敗するよう、接続できない宛先に接続させる
+	// 待ち受けを作ってすぐに閉じ、接続が拒否されるポートを使う
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("待ち受けの作成に失敗した: %v", err)
+	}
+	endpoint := "http://" + ln.Addr().String()
+	ln.Close()
+	setAwsEnvForTest(t, endpoint)
+
+	config := Config{
+		AwsRegion:           "us-east-1",
+		DisableSilentPacket: true,
+	}
+	header := soraHeader{
+		SoraChannelID:    "ogg-test",
+		SoraSessionID:    "RELEASEFAILURE0000000001",
+		SoraConnectionID: "RELEASEFAILURE0000000001",
+	}
+	var onResultFunc func(context.Context, io.WriteCloser, string, string, string, any) error
+	h := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFunc)
+
+	oggDir := t.TempDir()
+	path, err := oggFilePath(oggDir, header)
+	require.NoError(t, err, "Ogg ファイルのパス")
+
+	oggFile, closeOggFile, err := openOggFile(path)
+	require.NoError(t, err, "Ogg ファイルの作成")
+	defer closeOggFile()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	opusCh := make(chan opus)
+	go func() {
+		opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+	}()
+
+	reader, release, err := h.Handle(ctx, opusCh, oggFile, header)
+	require.Error(t, err, "Start が失敗した場合の Handle のエラー")
+	assert.Nil(t, reader, "Handle の reader")
+	assert.Nil(t, release, "Handle の release")
+
+	// Handle が戻った時点で、書き込みの goroutine は終わっている
+	// release を呼んで書き込みの goroutine の終了を待つと、ファイルに EOS のページがある
+	data, err := os.ReadFile(path)
+	require.NoError(t, err, "Ogg ファイルの読み込み")
+	pages, err := parseOggPagesForCloseTest(data)
+	require.NoError(t, err, "Ogg ページの分割")
+	require.NotEmpty(t, pages, "Ogg のページ")
+	last := pages[len(pages)-1]
+	assert.NotZero(t, last.HeaderType&pageHeaderTypeEndOfStream, "最後のページの EOS")
 }

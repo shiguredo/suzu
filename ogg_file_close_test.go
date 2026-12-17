@@ -138,11 +138,8 @@ func isFileOpenForCloseTest(t *testing.T, path string) bool {
 
 // waitUntilLastPageIsEOSForCloseTest は、Ogg ファイルの最後のページが EOS になるまで待つ
 //
-// ファイルディスクリプタの確認が直ちに終わった場合、Close がまだ EOS のページを
-// 書き終えていないことがある。書き終えるまで待ってから判定する。
-// ファイルディスクリプタが閉じていることは、EOS のページを書き終えたことを意味しない。
-// Close は EOS のページを書いてからファイルを閉じるが、その順序をテストから観測できないため、
-// EOS のページが書かれるまで別に待つ。
+// opus2ogg の書き込みの goroutine が EOS のページを書き直すまで、ページは EOS にならない。
+// テストからは書き直しの完了を直接観測できないため、 EOS のページが書かれるまで別に待つ。
 //
 // EOS はヘッダーの種別のビットで表すため、BOS のビットが立ったままでも EOS と判定できるよう、
 // 等値ではなくビットの有無で確認する。
@@ -390,6 +387,10 @@ func TestOggFileOutputKeepsAudioOnRetry(t *testing.T) {
 	require.Len(t, audioPages, 2, "音声のページ")
 	assert.Equal(t, []byte{0xFC, 0xFF, 0x01}, audioPages[0].Payload, "1 回目の試行の音声のペイロード")
 	assert.Equal(t, []byte{0xFC, 0xFF, 0x02}, audioPages[1].Payload, "2 回目の試行の音声のペイロード")
+
+	// 各試行の音声のページは、 EOS になっている
+	assert.NotZero(t, audioPages[0].HeaderType&pageHeaderTypeEndOfStream, "1 回目の試行の音声のページの EOS")
+	assert.NotZero(t, audioPages[1].HeaderType&pageHeaderTypeEndOfStream, "2 回目の試行の音声のページの EOS")
 }
 
 // TestOggFileOutputAppendsToExistingFile は、既存の Ogg ファイルを切り詰めずに
@@ -707,7 +708,7 @@ func TestOggWriterPageWriteFailureDoesNotOverwrite(t *testing.T) {
 // TestOggFileOutputWritesEOSAfterPipeFailure は、ファイルへの書き込みが成功した後に
 // pipe への書き込みが失敗した場合でも、最後のページが EOS になって保存されることを確認する
 //
-// 読み手がいらない音声を書くと、 io.MultiWriter でファイルへの書き込みは成功した後に
+// 読み手がいらない音声を書くと、 oggPageWriter でファイルへの書き込みは成功した後に
 // pipe への書き込みが失敗する。書き込みの失敗として OggWriter に伝えれば、最後のページの
 // 記録が取り消され、 EOS のページが書かれないまま、ファイルにページが残る。
 // 次の試行のページは、 EOS の無いページの後ろに続くことになる。
@@ -809,6 +810,69 @@ func TestWriteEndOfStreamPageChecksGranuleAndHeaderType(t *testing.T) {
 
 		err = writeEndOfStreamPage(f, page)
 		assert.ErrorIs(t, err, errInvalidOggPage, "ヘッダーの種別が一致しない場合のエラー")
+
+		// ページは書き換えられていない
+		got := make([]byte, len(corrupted))
+		_, err = f.ReadAt(got, 0)
+		require.NoError(t, err, "ページの読み込み")
+		assert.Equal(t, corrupted, got, "ページの内容")
+	})
+
+	t.Run("serial が一致しない", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "serial-*.ogg")
+		require.NoError(t, err, "ファイルの作成")
+		defer f.Close()
+
+		// ファイルにあるページの serial を変える
+		corrupted := append([]byte(nil), data...)
+		binary.LittleEndian.PutUint32(corrupted[14:], serial+1)
+		_, err = f.Write(corrupted)
+		require.NoError(t, err, "ページの書き込み")
+
+		err = writeEndOfStreamPage(f, page)
+		assert.ErrorIs(t, err, errInvalidOggPage, "serial が一致しない場合のエラー")
+
+		// ページは書き換えられていない
+		got := make([]byte, len(corrupted))
+		_, err = f.ReadAt(got, 0)
+		require.NoError(t, err, "ページの読み込み")
+		assert.Equal(t, corrupted, got, "ページの内容")
+	})
+
+	t.Run("index が一致しない", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "index-*.ogg")
+		require.NoError(t, err, "ファイルの作成")
+		defer f.Close()
+
+		// ファイルにあるページの index を変える
+		corrupted := append([]byte(nil), data...)
+		binary.LittleEndian.PutUint32(corrupted[18:], index+1)
+		_, err = f.Write(corrupted)
+		require.NoError(t, err, "ページの書き込み")
+
+		err = writeEndOfStreamPage(f, page)
+		assert.ErrorIs(t, err, errInvalidOggPage, "index が一致しない場合のエラー")
+
+		// ページは書き換えられていない
+		got := make([]byte, len(corrupted))
+		_, err = f.ReadAt(got, 0)
+		require.NoError(t, err, "ページの読み込み")
+		assert.Equal(t, corrupted, got, "ページの内容")
+	})
+
+	t.Run("セグメント数が一致しない", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "segments-*.ogg")
+		require.NoError(t, err, "ファイルの作成")
+		defer f.Close()
+
+		// ファイルにあるページのセグメント数を変える
+		corrupted := append([]byte(nil), data...)
+		corrupted[26]++
+		_, err = f.Write(corrupted)
+		require.NoError(t, err, "ページの書き込み")
+
+		err = writeEndOfStreamPage(f, page)
+		assert.ErrorIs(t, err, errInvalidOggPage, "セグメント数が一致しない場合のエラー")
 
 		// ページは書き換えられていない
 		got := make([]byte, len(corrupted))
