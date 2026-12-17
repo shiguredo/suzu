@@ -3,7 +3,7 @@
 - Created: 2026-11-20
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-trailing-slash-removal-encoded-slash
-- Polished: 2026-11-24
+- Polished: 2026-12-17
 
 ## 目的
 
