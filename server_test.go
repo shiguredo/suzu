@@ -737,7 +737,7 @@ func TestServerWithTrailingSlashRemovalAndOptionsResponseDisabled(t *testing.T) 
 	}
 }
 
-// TestServerOggFileOutputDisabledWithInvalidFileName は、Ogg ファイルの出力が無効でも、
+// TestServerOggFileOutputDisabledWithInvalidFileName は、 Ogg ファイルの出力が無効でも、
 // sora-session-id や sora-connection-id にパスの区切り文字を含むリクエストは 500 になることを確認する
 //
 // ファイル名の検証は、ファイルを開くかどうかによらず createSpeechHandler が呼ぶ oggFilePath で行う

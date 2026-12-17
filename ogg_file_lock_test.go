@@ -26,7 +26,7 @@ func TestOpenOggFileSerializesSameFile(t *testing.T) {
 	// 2 つ目の openOggFile は、1 つ目が解放するまで待つ
 	//
 	// 2 つ目の goroutine が openOggFile を呼ぶところまで進んだことを started で確認してから、
-	// 2 つ目がまだ戻っていないことを見る。goroutine の開始が遅れて、呼ばれる前に
+	// 2 つ目がまだ戻っていないことを見る。 goroutine の開始が遅れて、呼ばれる前に
 	// 「戻っていない」ことを見てしまうと、排他が無くてもテストが成功してしまう。
 	started := make(chan struct{})
 	opened2 := make(chan struct{})

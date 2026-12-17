@@ -37,8 +37,8 @@
 +
 +	// writeEndOfStream は、最後に書き込みに成功したページを EOS に書き直す処理
 +	//
-+	// nil の場合、fd が設定されていれば fd に書き直して閉じる。fd が nil の場合は
-+	// fd には触れず、stream が io.Closer なら stream を閉じる。
++	// nil の場合、 fd が設定されていれば fd に書き直して閉じる。 fd が nil の場合は
++	// fd には触れず、 stream が io.Closer なら stream を閉じる。
 +	// ファイルを複数の OggWriter で共有する場合 (1 つのファイルに接続の試行ごとの Ogg を
 +	// 続けて書く場合) は、閉じずに EOS だけを書き直す処理を設定する。
 +	writeEndOfStream func() error

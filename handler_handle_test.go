@@ -175,7 +175,7 @@ func (b *multiPacketBodyForTest) finish() {
 }
 
 // TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure は、音声を 1 つ受け取った後に
-// Start が失敗した場合に、Handle が release を呼んで書き込みの goroutine の終了を待ってから
+// Start が失敗した場合に、 Handle が release を呼んで書き込みの goroutine の終了を待ってから
 // 戻ることを確認する
 //
 // Start が失敗した場合に release を呼ばずに戻ると、書き込みの goroutine が動いたままになり、
