@@ -130,7 +130,7 @@ func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	}
 
 	// 切断を検出した後に Handle が戻り、ハンドラーが終了することを確認する
-	// 0063 の修正前は、接続の応答待ちで止まった SDK の writeLoop が戻らず、ハンドラーも終了しなかった
+	// 修正前は、接続の応答待ちで止まった SDK の writeLoop が戻らず、ハンドラーも終了しなかった
 	select {
 	case <-handlerDone:
 	case <-time.After(10 * time.Second):
