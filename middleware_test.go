@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -90,30 +91,43 @@ func TestResponseWriter(t *testing.T) {
 
 // Sora の audio_streaming_url や LB のヘルスチェックのパスに付いた末尾のスラッシュを取り除くことを確認する
 func TestRemoveTrailingSlash(t *testing.T) {
+	// パーセントエンコードされたスラッシュ (%2F) で終わるパスは、リテラルの末尾のスラッシュではないため取り除かない
+	// RawPath が設定されるパスでは、Path と RawPath の両方の末尾のスラッシュを取り除く
 	testCases := []struct {
 		name       string
 		target     string
 		path       string
+		rawPath    string
 		requestURI string
 	}{
-		{"ルートのパスはそのまま", "/", "/", "/"},
-		{"末尾がスラッシュでないパスはそのまま", "/speech?q=1", "/speech", "/speech?q=1"},
-		{"末尾のスラッシュを取り除き、クエリは残す", "/speech/?q=1", "/speech", "/speech?q=1"},
+		{"ルートのパスはそのまま", "/", "/", "", "/"},
+		{"末尾がスラッシュでないパスはそのまま", "/speech?q=1", "/speech", "", "/speech?q=1"},
+		{"末尾のスラッシュを取り除き、クエリは残す", "/speech/?q=1", "/speech", "", "/speech?q=1"},
 		// 取り除くのは 1 つだけ
-		{"末尾のスラッシュが 2 つある場合は 1 つだけ取り除く", "/speech//", "/speech/", "/speech/"},
+		{"末尾のスラッシュが 2 つある場合は 1 つだけ取り除く", "/speech//", "/speech/", "", "/speech/"},
+		// エンコードされたスラッシュ (%2F) は、リテラルの末尾のスラッシュではないため取り除かない
+		{"末尾が %2F のパスは取り除かない", "/speech%2F", "/speech/", "/speech%2F", "/speech%2F"},
+		{"末尾が %2F で、その後にリテラルのスラッシュがある場合はそのスラッシュだけを取り除く", "/speech%2F/", "/speech/", "/speech%2F", "/speech%2F"},
+		{"エンコードを含むパスの末尾のリテラルのスラッシュは取り除く", "/sp%65ech/", "/speech", "/sp%65ech", "/sp%65ech"},
+		{"パスの中に %2F があり、末尾が %2F の場合は取り除かない", "/speech/%2F", "/speech//", "/speech/%2F", "/speech/%2F"},
+		// ForceQuery を維持する
+		{"クエリが空の ? で終わる場合は、ForceQuery を維持する", "/speech/?", "/speech", "", "/speech?"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, tc.target, nil)
 			originalPath := req.URL.Path
+			originalRawPath := req.URL.RawPath
 			originalRequestURI := req.RequestURI
 
 			got := removeTrailingSlash(req)
 
 			assert.Equal(t, tc.path, got.URL.Path)
+			assert.Equal(t, tc.rawPath, got.URL.RawPath)
 			assert.Equal(t, tc.requestURI, got.RequestURI)
 			// 受け取ったリクエストは書き換えない
 			assert.Equal(t, originalPath, req.URL.Path)
+			assert.Equal(t, originalRawPath, req.URL.RawPath)
 			assert.Equal(t, originalRequestURI, req.RequestURI)
 		})
 	}
@@ -185,6 +199,10 @@ func TestMainHandler(t *testing.T) {
 		return newHTTPError(http.StatusBadRequest)
 	}))
 	mux.Handle("GET /.ok", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		return nil
+	}))
+	// 末尾スラッシュの除去と %2F の扱いを確認するためのルート
+	mux.Handle("POST /speech", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}))
 	h := newMainHandler(mux, true)
@@ -354,5 +372,95 @@ func TestMainHandler(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Empty(t, findLogs(logEntries(t, logs), http.MethodGet))
+	})
+
+	// パーセントエンコードされたスラッシュ (%2F) は、末尾スラッシュの除去の対象外とする
+	// /speech%2F の Path は /speech/ になるが、RawPath は /speech%2F のままであり、
+	// EscapedPath も /speech%2F のままなので、/speech のルートに一致させない
+	t.Run("末尾の %2F は取り除かず、/speech のルートに一致させない", func(t *testing.T) {
+		testCases := []struct {
+			name   string
+			target string
+			code   int
+		}{
+			{"POST /speech は 200", "/speech", http.StatusOK},
+			{"POST /speech/ は末尾のスラッシュを取り除いて 200", "/speech/", http.StatusOK},
+			{"POST /speech%2F は 404", "/speech%2F", http.StatusNotFound},
+			{"POST /speech%2F/ は末尾のリテラルのスラッシュを取り除いても 404", "/speech%2F/", http.StatusNotFound},
+			{"POST /sp%65ech/ は 200", "/sp%65ech/", http.StatusOK},
+			{"POST /speech/%2F は 404", "/speech/%2F", http.StatusNotFound},
+			{"POST /speech/? はクエリを維持して 200", "/speech/?", http.StatusOK},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.target, nil))
+				assert.Equal(t, tc.code, rec.Code)
+			})
+		}
+	})
+}
+
+// FuzzRemoveTrailingSlash は、removeTrailingSlash が Path と RawPath の整合を保ったまま
+// 末尾のスラッシュを 1 つだけ取り除くことを fuzz で確認する
+//
+// 入力は / で始まるエスケープ済みのパス (クエリを含んでよい) とし、url.ParseRequestURI で解析したものを使う
+// 解析に失敗する入力は、テストの対象からのみスキップする
+func FuzzRemoveTrailingSlash(f *testing.F) {
+	// 末尾スラッシュの除去と %2F の扱いの代表例をシードにする
+	for _, target := range []string{
+		"/",
+		"/speech/",
+		"/speech//",
+		"/speech%2F",
+		"/speech%2F/",
+		"/sp%65ech/",
+		"/speech/%2F",
+		"/speech/?",
+	} {
+		f.Add(target)
+	}
+
+	f.Fuzz(func(t *testing.T, target string) {
+		u, err := url.ParseRequestURI(target)
+		if err != nil {
+			// / で始まる request-target として解析できない入力は、対象外としてスキップする
+			t.Skip()
+		}
+
+		req := &http.Request{URL: u, RequestURI: target}
+
+		// 元のリクエストの値は、fuzz 関数の中で使い続けられるよう記録しておく
+		originalPath := req.URL.Path
+		originalRawPath := req.URL.RawPath
+		originalRequestURI := req.RequestURI
+		// RawPath が Path のエンコードとして正しく、EscapedPath が RawPath を返しているかどうか
+		escapedPathWasRawPath := req.URL.RawPath != "" && req.URL.EscapedPath() == req.URL.RawPath
+
+		got := removeTrailingSlash(req)
+
+		// 除去後の EscapedPath をデコードすると Path に一致する
+		unescaped, err := url.PathUnescape(got.URL.EscapedPath())
+		if err != nil {
+			t.Fatalf("EscapedPath をデコードできない: %v (EscapedPath: %q)", err, got.URL.EscapedPath())
+		}
+		assert.Equal(t, got.URL.Path, unescaped, "EscapedPath をデコードした結果")
+
+		// 除去後の RequestURI を解析し直すと、Path が一致する
+		parsedURI, err := url.ParseRequestURI(got.RequestURI)
+		if err != nil {
+			t.Fatalf("RequestURI を解析できない: %v (RequestURI: %q)", err, got.RequestURI)
+		}
+		assert.Equal(t, got.URL.Path, parsedURI.Path, "RequestURI から解析した Path")
+
+		// 元の RawPath が EscapedPath として使われていた場合は、除去後も RawPath が EscapedPath として使われる
+		if escapedPathWasRawPath && got.URL.RawPath != "" {
+			assert.Equal(t, got.URL.RawPath, got.URL.EscapedPath(), "除去後の EscapedPath と RawPath")
+		}
+
+		// 受け取ったリクエストは書き換えない
+		assert.Equal(t, originalPath, req.URL.Path, "元のリクエストの Path")
+		assert.Equal(t, originalRawPath, req.URL.RawPath, "元のリクエストの RawPath")
+		assert.Equal(t, originalRequestURI, req.RequestURI, "元のリクエストの RequestURI")
 	})
 }
