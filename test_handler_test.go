@@ -381,6 +381,30 @@ func TestSpeechHandler(t *testing.T) {
 		}
 	})
 
+	// SuzuError.Code が 1xx の場合は、最終レスポンスのステータスコードにはならないため 500 にする
+	// 既存の「connect error with invalid suzu error status code returns 500」は Code が 0 のケースだけを確認している
+	t.Run("connect error with informational suzu error status code returns 500", func(t *testing.T) {
+		NewServiceHandlerFuncs.register("test", NewConnectErrorTestHandlerFactory(http.StatusEarlyHints, "CONNECT-ERROR-WITH-INFORMATIONAL-STATUS"))
+		defer NewServiceHandlerFuncs.register("test", NewTestHandler)
+
+		r := readDumpFile(t, "testdata/dump.jsonl", 0)
+		defer r.Close()
+
+		req := httptest.NewRequest("POST", path, r)
+		req.Header.Set("sora-audio-streaming-language-code", "ja-JP")
+		req.Proto = "HTTP/2.0"
+		req.ProtoMajor = 2
+		req.ProtoMinor = 0
+		rec := httptest.NewRecorder()
+
+		h := s.createSpeechHandler(serviceType, nil)
+		err := h(rec, req)
+		if assert.NoError(t, err) {
+			assert.Equal(t, http.StatusInternalServerError, rec.Code)
+			assert.Empty(t, rec.Body.String())
+		}
+	})
+
 	// SuzuConfError は設定の不備などで復帰が難しいエラーで、type: error の結果をクライアントに送信してから終了する
 	// 原因をアクセスログの error に残すため、ハンドラーは SuzuConfError をそのまま返す
 	t.Run("SuzuConfError は type: error の結果を送信してからそのまま返す", func(t *testing.T) {

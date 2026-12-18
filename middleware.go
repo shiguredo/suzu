@@ -15,7 +15,9 @@ import (
 // responseWriter は、メトリクスとアクセスログに必要な送信の状態を記録する http.ResponseWriter のラッパー
 // ラッパーが記録した送信済みの状態をメトリクスとアクセスログに、recover やアダプター (errorHandlerFunc) が記録したエラーを
 // アクセスログに届けるため、newMainHandler がリクエストごとに 1 回だけ生成し、すべての層で同じものを使う
-// 1xx の情報レスポンスは扱わない (Suzu では送信しない)
+// 101 以外の 1xx は情報レスポンスとして送られ、最終レスポンスはその後の WriteHeader や Write で送られる
+// そのため 101 以外の 1xx は送信済みとして記録せず、最終レスポンスのステータスコードだけを記録する
+// 101 は最終レスポンスとして記録する
 type responseWriter struct {
 	http.ResponseWriter
 
@@ -38,6 +40,7 @@ func newResponseWriter(w http.ResponseWriter) *responseWriter {
 
 // WriteHeader はステータスコードを送信する
 // 送信済みの場合はステータスコードを変更できないため、委譲も記録もせずに無視する
+// 101 以外の 1xx は情報レスポンスで、最終レスポンスのステータスコードではないため、委譲だけをして記録しない
 func (w *responseWriter) WriteHeader(code int) {
 	if w.headerSent {
 		return
@@ -45,6 +48,13 @@ func (w *responseWriter) WriteHeader(code int) {
 	// 委譲先は不正なステータスコードで panic するため、委譲が終わってから記録する
 	// 先に記録すると、何も送信していないのに recover が送信済みと判断して 500 を返さなくなる
 	w.ResponseWriter.WriteHeader(code)
+	// 101 以外の 1xx は情報レスポンスで、その後の WriteHeader や Write で最終レスポンスが送られる
+	// net/http は HTTP/1.1 では 101 以外の 1xx を情報レスポンスとして送り、101 は最終レスポンスとして送る
+	// HTTP/2 では 101 も情報レスポンスとして扱うが、 HTTP/2 では 101 を使わない
+	// そのため 101 以外の 1xx は送信済みのステータスコードとして記録しない
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		return
+	}
 	w.status = code
 	w.headerSent = true
 }
