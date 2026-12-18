@@ -142,15 +142,27 @@ func (m *closeInputStreamWriterMiddleware) HandleFinalize(
 ) (middleware.FinalizeOutput, middleware.Metadata, error) {
 	// InitializeStreamWriter が ctx に設定したパイプの書き手を取得する
 	// ctx が終了したら、AfterFunc が別の goroutine で書き手を閉じる
-	if writer := smithyhttp.GetInputStreamWriter(ctx); writer != nil {
-		stop := context.AfterFunc(ctx, func() {
-			_ = writer.Close()
-		})
-		// next.HandleFinalize が戻った時点で、書き手を閉じる処理が未実行なら AfterFunc の登録を外す
-		// stop は実行中の Close の完了は待たない
-		defer stop()
+	writer := smithyhttp.GetInputStreamWriter(ctx)
+	if writer == nil {
+		return next.HandleFinalize(ctx, in)
 	}
-	return next.HandleFinalize(ctx, in)
+	stop := context.AfterFunc(ctx, func() {
+		_ = writer.Close()
+	})
+
+	out, metadata, err := next.HandleFinalize(ctx, in)
+
+	// ctx の終了と stop が競合すると、 ctx が終了しているのに AfterFunc の Close が走らない場合がある
+	// cancelCtx の cancel は done を閉じてから子を同期で cancel するため、その間に stop が登録を外せてしまう
+	// next.HandleFinalize が戻った時点で ctx が終了している場合は、ここで確実に書き手を閉じる
+	// PipeWriter.Close は二度呼んでも nil を返す
+	if ctx.Err() != nil {
+		_ = writer.Close()
+	}
+	// next.HandleFinalize が戻った時点で、書き手を閉じる処理が未実行なら AfterFunc の登録を外す
+	// stop は実行中の Close の完了は待たない
+	stop()
+	return out, metadata, err
 }
 
 // addCloseInputStreamWriterMiddleware は SDK の Finalize の並びの末尾に closeInputStreamWriterMiddleware を追加する
