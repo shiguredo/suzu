@@ -124,6 +124,8 @@
   - @Hexa
 - [FIX] `/speech%2F` のようなパーセントエンコードされたスラッシュで終わるパスを、末尾スラッシュの除去の対象外にする
   - @Hexa
+- [FIX] Amazon Transcribe への接続の応答待ちで ctx を終了しても Handle が戻らないのを修正する
+  - @Hexa
 
 ### misc
 
