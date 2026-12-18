@@ -2,10 +2,12 @@ package suzu
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +88,65 @@ func TestResponseWriter(t *testing.T) {
 		})
 
 		assert.False(t, rw.headerSent)
+	})
+
+	// 101 以外の 1xx は情報レスポンスで、最終レスポンスのステータスコードではない
+	// そのため送信済みとして記録せず、その後の WriteHeader で書いた最終ステータスコードを記録する
+	//
+	// httptest.ResponseRecorder は 1xx を最終レスポンスとして扱い、その後の WriteHeader を反映しない
+	// クライアントが受け取るステータスコードは TestMainHandlerInformationalResponse で実際の HTTP サーバーを使い確認する
+	t.Run("1xx の WriteHeader の後に別のステータスコードを WriteHeader すると、後のステータスコードを記録する", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		rw := newResponseWriter(rec)
+
+		rw.WriteHeader(http.StatusEarlyHints)
+		// 1xx は送信済みのステータスコードとして記録しない
+		assert.False(t, rw.headerSent)
+		// 何も書き込まずに終了した場合は 200 を返す
+		assert.Equal(t, http.StatusOK, rw.statusCode())
+
+		rw.WriteHeader(http.StatusTeapot)
+		assert.True(t, rw.headerSent)
+		assert.Equal(t, http.StatusTeapot, rw.statusCode())
+	})
+
+	// 1xx の後に Flush をした場合は、 net/http が 200 を送る
+	// そのため markHeaderSent が 200 を記録する
+	// httptest.ResponseRecorder は 1xx の後の Write でエラーを返すため、 Write の場合は
+	// TestMainHandlerInformationalResponse で実際の HTTP サーバーを使い確認する
+	t.Run("1xx の WriteHeader の後に Flush すると 200 を記録する", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		rw := newResponseWriter(rec)
+
+		rw.WriteHeader(http.StatusEarlyHints)
+		if err := http.NewResponseController(rw).Flush(); err != nil {
+			t.Fatalf("Flush に失敗した: %v", err)
+		}
+
+		assert.True(t, rw.headerSent)
+		assert.Equal(t, http.StatusOK, rw.statusCode())
+	})
+
+	// 1xx を書き込んだ後に何も書き込まずにハンドラーが終了した場合も、 net/http は 200 を送る
+	t.Run("1xx の WriteHeader の後に何も書き込まずに終了しても 200 を返す", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		rw := newResponseWriter(rec)
+
+		rw.WriteHeader(http.StatusEarlyHints)
+
+		assert.False(t, rw.headerSent)
+		assert.Equal(t, http.StatusOK, rw.statusCode())
+	})
+
+	// 101 は最終レスポンスとして扱い、送信済みとして記録する
+	t.Run("101 の WriteHeader は送信済みとして記録する", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		rw := newResponseWriter(rec)
+
+		rw.WriteHeader(http.StatusSwitchingProtocols)
+
+		assert.True(t, rw.headerSent)
+		assert.Equal(t, http.StatusSwitchingProtocols, rw.statusCode())
 	})
 }
 
@@ -463,4 +524,93 @@ func FuzzRemoveTrailingSlash(f *testing.F) {
 		assert.Equal(t, originalRawPath, req.URL.RawPath, "元のリクエストの RawPath")
 		assert.Equal(t, originalRequestURI, req.RequestURI, "元のリクエストの RequestURI")
 	})
+}
+
+// TestMainHandlerInformationalResponse は、1xx を書き込んだ場合に、クライアントが実際に受け取る
+// 最終レスポンスのステータスコードが、アクセスログとメトリクスにも記録されることを確認する
+//
+// httptest.ResponseRecorder は 1xx を最終レスポンスとして扱い、その後の WriteHeader を反映しないため、
+// 実際の HTTP サーバーを待ち受けて HTTP/1.1 の http.Client で確認する
+// newMainHandler を http.Server の Handler にし、 server_test.go の serveForTest と同じ形で待ち受ける
+func TestMainHandlerInformationalResponse(t *testing.T) {
+	mux := http.NewServeMux()
+	// 1xx の後に別のステータスコードを WriteHeader する
+	mux.Handle("GET /info-writeheader", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusTeapot)
+		return nil
+	}))
+	// 1xx の後に Write する (net/http は 200 を送る)
+	mux.Handle("GET /info-write", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		w.WriteHeader(http.StatusEarlyHints)
+		_, err := w.Write([]byte("result\n"))
+		return err
+	}))
+	// 1xx の後に Flush する (net/http は 200 を送る)
+	mux.Handle("GET /info-flush", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		w.WriteHeader(http.StatusEarlyHints)
+		return http.NewResponseController(w).Flush()
+	}))
+	// 1xx の後、何も書き込まずに終了する (net/http は 200 を送る)
+	mux.Handle("GET /info-only", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		w.WriteHeader(http.StatusEarlyHints)
+		return nil
+	}))
+	// 1xx の後にハンドラーがエラーを返す (アダプターがエラー応答を書く)
+	mux.Handle("GET /info-error", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		w.WriteHeader(http.StatusEarlyHints)
+		return newHTTPError(http.StatusBadRequest)
+	}))
+	// 1xx の後、最終レスポンスの前に panic する (recover が 500 を返す)
+	mux.Handle("GET /info-panic", errorHandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		w.WriteHeader(http.StatusEarlyHints)
+		panic("test panic after informational response")
+	}))
+
+	server := &http.Server{Handler: newMainHandler(mux, true)}
+	baseURL := serveForTest(t, server)
+	client := &http.Client{}
+
+	testCases := []struct {
+		name       string
+		path       string
+		wantStatus int
+	}{
+		{"1xx の後に WriteHeader すると、その最終ステータスコードを受け取る", "/info-writeheader", http.StatusTeapot},
+		{"1xx の後に Write すると 200 を受け取る", "/info-write", http.StatusOK},
+		{"1xx の後に Flush すると 200 を受け取る", "/info-flush", http.StatusOK},
+		{"1xx の後に何も書き込まずに終了すると 200 を受け取る", "/info-only", http.StatusOK},
+		{"1xx の後にハンドラーがエラーを返すと、エラー応答のステータスコードを受け取る", "/info-error", http.StatusBadRequest},
+		{"1xx の後に panic すると 500 を受け取る", "/info-panic", http.StatusInternalServerError},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+
+			series := `suzu_http_requests_total{code="` + strconv.Itoa(tc.wantStatus) + `",method="GET",url="` + tc.path + `"}`
+			before, _ := metricValueForTest(t, scrapeMetricsForTest(), series)
+
+			resp, err := client.Get(baseURL + tc.path)
+			if err != nil {
+				t.Fatalf("リクエストに失敗した: %v", err)
+			}
+			defer resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+
+			// クライアントが受け取った最終レスポンスのステータスコード
+			assert.Equal(t, tc.wantStatus, resp.StatusCode)
+
+			// アクセスログの status にも、クライアントが受け取ったステータスコードが記録される
+			accessLogs := findLogs(logEntries(t, logs), http.MethodGet)
+			if assert.Len(t, accessLogs, 1) {
+				assert.Equal(t, float64(tc.wantStatus), accessLogs[0]["status"])
+			}
+
+			// メトリクスの code ラベルにも記録される
+			after, ok := metricValueForTest(t, scrapeMetricsForTest(), series)
+			if assert.True(t, ok, "系列が出力されていない: %s", series) {
+				assert.Equal(t, before+1, after)
+			}
+		})
+	}
 }

@@ -95,7 +95,7 @@
   - @Hexa
 - [FIX] エラー時のステータスコードを正しく返すために、クライアントにレスポンスヘッダを返すタイミングを外部サービス接続成功後に修正する
   - @Hexa
-- [CHANGE] 外部サービス接続処理時のエラーなどにより HTTP ステータスコードが 3 桁以外の場合は、クライアントに InternalServerError を返す
+- [CHANGE] 外部サービス接続処理時のエラーなどにより HTTP ステータスコードが 200 未満または 1000 以上の場合、クライアントに InternalServerError を返す
   - @Hexa
 - [FIX] config.ini で aws_profile が設定されていない場合でも、config.ini に設定した HTTPClient 関連の設定を反映する
   - @Hexa
