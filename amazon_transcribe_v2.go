@@ -141,12 +141,13 @@ func (m *closeInputStreamWriterMiddleware) HandleFinalize(
 	ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler,
 ) (middleware.FinalizeOutput, middleware.Metadata, error) {
 	// InitializeStreamWriter が ctx に設定したパイプの書き手を取得する
-	// ctx の終了を待つ goroutine を起動し、 ctx が終了したら書き手を閉じる
+	// ctx が終了したら、AfterFunc が別の goroutine で書き手を閉じる
 	if writer := smithyhttp.GetInputStreamWriter(ctx); writer != nil {
 		stop := context.AfterFunc(ctx, func() {
 			_ = writer.Close()
 		})
-		// next.HandleFinalize が戻ったら goroutine を止める
+		// next.HandleFinalize が戻った時点で、書き手を閉じる処理が未実行なら AfterFunc の登録を外す
+		// stop は実行中の Close の完了は待たない
 		defer stop()
 	}
 	return next.HandleFinalize(ctx, in)
