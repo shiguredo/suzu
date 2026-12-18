@@ -1,7 +1,7 @@
 # 末尾スラッシュの除去がパーセントエンコードされたスラッシュ (%2F) も取り除く
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-18
 - Branch: feature/fix-trailing-slash-removal-encoded-slash
 - Polished: 2026-12-17
 
@@ -76,3 +76,13 @@
 - `FuzzRemoveTrailingSlash` があり、上記の性質を確認する。シードが `go test` で通り、`go test -fuzz=FuzzRemoveTrailingSlash` で fuzz を実行できる。
 - `make test` が通る。
 - `CHANGES.md` の `## develop` に `[FIX]` が追加されている。
+
+## 解決方法
+
+- `middleware.go` の `removeTrailingSlash` の判定を、デコード後の `URL.Path` から `URL.EscapedPath()` に変えた。`EscapedPath` の末尾が `/` の場合だけ末尾の `/` を 1 つ取り除き、`%2F` (または `%2f`) で終わるパスは取り除かない。`Path` が `/` の場合の判定 (`len(path) <= 1`) は維持した。
+- `Path` と `RawPath` の両方から末尾の `/` を 1 つ取り除く処理はそのままとした。
+- `middleware_test.go` の `TestRemoveTrailingSlash` に `RawPath` の期待値と、`/speech%2F`、`/speech%2F/`、`/sp%65ech/`、`/speech/%2F`、`/speech/?` のケースを追加した。元のリクエストの `Path`、`RawPath`、`RequestURI` が変わらないことも確認する。
+- `middleware_test.go` の `TestMainHandler` に `POST /speech` のルートを追加し、`newMainHandler(mux, true)` を通して、`POST /speech` と `POST /speech/` は 200、`POST /speech%2F` と `POST /speech%2F/` は 404、`POST /sp%65ech/` は 200、`POST /speech/%2F` は 404、`POST /speech/?` は 200 になることを確認する。
+- `middleware_test.go` に `FuzzRemoveTrailingSlash` を追加した。シードは `/`、`/speech/`、`/speech//`、`/speech%2F`、`/speech%2F/`、`/sp%65ech/`、`/speech/%2F`、`/speech/?` の 8 件で、除去後の `EscapedPath` と `Path` の一致、`RequestURI` の再解析と `Path` の一致、`RawPath` の一貫性、元のリクエストが変わらないことを確認する。
+- `CHANGES.md` の `## develop` の `[FIX]` に、`/speech%2F` のようなパーセントエンコードされたスラッシュで終わるパスを末尾スラッシュの除去の対象外にする旨を追記した。
+- 確認したこと: `gofmt`、`go vet .`、`staticcheck` に指摘なし、`go test -race` がすべて通る、`go test -fuzz=FuzzRemoveTrailingSlash -fuzztime=20s` が通り、旧実装 (`Path` で判定) に戻す退行を入れると追加したテストが失敗する。
