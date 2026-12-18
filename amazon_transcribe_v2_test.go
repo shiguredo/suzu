@@ -2,12 +2,17 @@ package suzu
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -104,4 +109,209 @@ aws_secret_access_key = profile-a-secret-key
 	require.NoError(t, err)
 	assert.Equal(t, "profile-a-access-key", creds.AccessKeyID)
 	assert.Equal(t, "profile-a-secret-key", creds.SecretAccessKey)
+}
+
+// TestCloseInputStreamWriterMiddleware_HandleFinalize は、追加した Finalize ミドルウェアが
+// in.Request と ctx を変えずに next へ渡すことと、 ctx の終了でパイプの書き手が閉じられることを確認する
+func TestCloseInputStreamWriterMiddleware_HandleFinalize(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var (
+		requestToMiddleware interface{}
+		requestToNext       interface{}
+		writer              io.WriteCloser
+		stream              io.Reader
+		writeDone           chan error
+	)
+	// next に入ったことをテストの goroutine に知らせる
+	nextEntered := make(chan struct{})
+
+	// ctx にパイプの書き手を設定するため、 InitializeStreamWriter を通してから追加したミドルウェアを呼ぶ
+	next := middleware.FinalizeHandlerFunc(func(ctx context.Context, in middleware.FinalizeInput) (middleware.FinalizeOutput, middleware.Metadata, error) {
+		requestToNext = in.Request
+		writer = smithyhttp.GetInputStreamWriter(ctx)
+		req, ok := in.Request.(*smithyhttp.Request)
+		if !ok {
+			return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("in.Request が *smithyhttp.Request ではない: %T", in.Request)
+		}
+		stream = req.GetStream()
+
+		// ctx が終了すると、ミドルウェアが書き手を閉じるため、パイプの読み取りが戻る
+		writeDone = make(chan error, 1)
+		go func() {
+			_, err := stream.Read(make([]byte, 1))
+			writeDone <- err
+		}()
+		close(nextEntered)
+
+		<-ctx.Done()
+		return middleware.FinalizeOutput{Result: in.Request}, middleware.Metadata{}, nil
+	})
+
+	mw := &closeInputStreamWriterMiddleware{}
+	wrapper := middleware.FinalizeHandlerFunc(func(ctx context.Context, in middleware.FinalizeInput) (middleware.FinalizeOutput, middleware.Metadata, error) {
+		requestToMiddleware = in.Request
+		return mw.HandleFinalize(ctx, in, next)
+	})
+
+	// next は ctx が終了するまで戻らないため、別の goroutine で呼ぶ
+	resultErr := make(chan error, 1)
+	go func() {
+		_, _, err := (&smithyhttp.InitializeStreamWriter{}).HandleFinalize(ctx, middleware.FinalizeInput{Request: smithyhttp.NewStackRequest()}, wrapper)
+		resultErr <- err
+	}()
+
+	select {
+	case <-nextEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("next が呼ばれなかった")
+	}
+
+	// in.Request をそのまま next に渡す
+	assert.Same(t, requestToMiddleware, requestToNext)
+	// InitializeStreamWriter が ctx に設定したパイプの書き手を取得できる
+	require.NotNil(t, writer)
+
+	// ctx を終了するまでは、書き手は閉じられておらず、パイプの読み取りは戻らない
+	//
+	// 入口で無条件に書き手を閉じる実装にすると、この確認で検出できる
+	// writeDone はバッファ 1 のため、 cancel の後に受信するだけでは、すでに閉じられていても通ってしまう
+	select {
+	case err := <-writeDone:
+		t.Fatalf("ctx を終了する前にパイプの読み取りが戻った: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// ctx を終了すると、書き手が閉じられてパイプの読み取りが戻る
+	cancel()
+	select {
+	case err := <-writeDone:
+		assert.ErrorIs(t, err, io.EOF)
+	case <-time.After(10 * time.Second):
+		t.Fatal("ctx を終了してもパイプの書き手が閉じられなかった")
+	}
+
+	require.NoError(t, <-resultErr)
+}
+
+// TestCloseInputStreamWriterMiddleware_KeepsWriterOpenAfterNextReturns は、
+// next.HandleFinalize が戻った後に ctx を終了しても書き手が閉じられず、
+// イベントストリームの書き手に書いたデータがパイプの読み手に届くことを確認する
+//
+// 追加したミドルウェアは next.HandleFinalize が戻ったら goroutine を止める
+// 止めない場合、 next が戻った後に ctx が終了すると確立済みのストリームの書き手が閉じられ、
+// 書き手への書き込みが失敗する
+func TestCloseInputStreamWriterMiddleware_KeepsWriterOpenAfterNextReturns(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var (
+		writer     io.WriteCloser
+		stream     io.Reader
+		streamRead = make(chan []byte, 1)
+		readErr    = make(chan error, 1)
+	)
+
+	next := middleware.FinalizeHandlerFunc(func(ctx context.Context, in middleware.FinalizeInput) (middleware.FinalizeOutput, middleware.Metadata, error) {
+		writer = smithyhttp.GetInputStreamWriter(ctx)
+		req, ok := in.Request.(*smithyhttp.Request)
+		if !ok {
+			return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("in.Request が *smithyhttp.Request ではない: %T", in.Request)
+		}
+		stream = req.GetStream()
+
+		// ctx を終了させずに next を戻る
+		return middleware.FinalizeOutput{Result: in.Request}, middleware.Metadata{}, nil
+	})
+
+	mw := &closeInputStreamWriterMiddleware{}
+	wrapper := middleware.FinalizeHandlerFunc(func(ctx context.Context, in middleware.FinalizeInput) (middleware.FinalizeOutput, middleware.Metadata, error) {
+		return mw.HandleFinalize(ctx, in, next)
+	})
+
+	_, _, err := (&smithyhttp.InitializeStreamWriter{}).HandleFinalize(ctx, middleware.FinalizeInput{Request: smithyhttp.NewStackRequest()}, wrapper)
+	require.NoError(t, err)
+	require.NotNil(t, writer)
+
+	// next が戻った後に ctx を終了しても、書き手は閉じられていない
+	cancel()
+
+	// 書き手に書いたデータが、パイプの読み手に届く
+	go func() {
+		if _, err := writer.Write([]byte("event")); err != nil {
+			readErr <- err
+			return
+		}
+		readErr <- nil
+	}()
+
+	go func() {
+		buf := make([]byte, len("event"))
+		_, err := io.ReadFull(stream, buf)
+		if err != nil {
+			streamRead <- nil
+			return
+		}
+		streamRead <- buf
+	}()
+
+	select {
+	case buf := <-streamRead:
+		assert.Equal(t, []byte("event"), buf, "書き手に書いたデータが読み手に届く")
+	case <-time.After(10 * time.Second):
+		t.Fatal("書き手に書いたデータが読み手に届かなかった")
+	}
+	assert.NoError(t, <-readErr, "next が戻った後の書き込みは失敗しない")
+}
+
+// TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware は、
+// NewAmazonTranscribeClientV2 が返すクライアントの APIOptions を適用した
+// Finalize の並びに Signing と InitializeStreamWriter が残り、
+// 追加したミドルウェアが InitializeStreamWriter より後に実行されることを確認する
+func TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+
+	c := Config{AwsRegion: "ap-northeast-1"}
+	client, err := NewAmazonTranscribeClientV2(c)
+	require.NoError(t, err)
+
+	// StartStreamTranscription の操作で stack が組み立てられた後、 APIOptions が適用される
+	// 適用の最後に stack の Finalize の並びを取得する
+	var finalizeIDs []string
+	probe := func(stack *middleware.Stack) error {
+		finalizeIDs = stack.Finalize.List()
+		return nil
+	}
+
+	// 接続は行わずに middleware stack の組み立てだけを確認するため、 ctx は先に終了しておく
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
+	input := NewStartStreamTranscriptionInputV2(at)
+	_, err = client.StartStreamTranscription(ctx, &input, transcribestreaming.WithAPIOptions(probe))
+	require.Error(t, err)
+
+	require.NotEmpty(t, finalizeIDs)
+
+	indexOf := func(id string) int {
+		for i, v := range finalizeIDs {
+			if v == id {
+				return i
+			}
+		}
+		return -1
+	}
+
+	// Signing と InitializeStreamWriter が並びに残っている
+	signing := indexOf("Signing")
+	require.NotEqual(t, -1, signing, "Signing が Finalize の並びにない: %v", finalizeIDs)
+	initStream := indexOf("InitializeStreamWriter")
+	require.NotEqual(t, -1, initStream, "InitializeStreamWriter が Finalize の並びにない: %v", finalizeIDs)
+	// 追加したミドルウェアが InitializeStreamWriter より後に実行される
+	mw := indexOf("SuzuCloseInputStreamWriter")
+	require.NotEqual(t, -1, mw, "追加したミドルウェアが Finalize の並びにない: %v", finalizeIDs)
+	assert.Less(t, signing, initStream, "Signing は InitializeStreamWriter より前にある: %v", finalizeIDs)
+	assert.Less(t, initStream, mw, "追加したミドルウェアは InitializeStreamWriter より後にある: %v", finalizeIDs)
 }

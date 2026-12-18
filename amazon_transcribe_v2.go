@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	zlog "github.com/rs/zerolog/log"
 )
@@ -98,6 +100,10 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 		config.WithRegion(c.AwsRegion),
 		config.WithHTTPClient(httpClient),
 		config.WithClientLogMode(clientLogMode),
+		// ctx の終了でイベントストリームのリクエストボディのパイプを閉じ、 writeLoop が Read で止まったままにならないようにする
+		config.WithAPIOptions([]func(*middleware.Stack) error{
+			addCloseInputStreamWriterMiddleware,
+		}),
 	}
 
 	if c.AwsProfile != "" {
@@ -114,6 +120,42 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 
 	client := transcribestreaming.NewFromConfig(cfg)
 	return client, nil
+}
+
+// closeInputStreamWriterMiddleware は、 ctx が終了したら、イベントストリームのリクエストボディに
+// smithy-go が設定したパイプの書き手 (io.PipeWriter) を閉じる Finalize ミドルウェア
+//
+// イベントの SerializeEventMessage は応答のあとに始まるため、応答前はパイプへ書く側がいない
+// net/http の persistConn.writeLoop はパイプの io.PipeReader.Read で止まり、接続を閉じても戻らない
+// 書き手を閉じると Read が戻り、 writeLoopDone が閉じて roundTrip が戻る
+type closeInputStreamWriterMiddleware struct{}
+
+// ID はミドルウェアの識別子を返す
+func (m *closeInputStreamWriterMiddleware) ID() string {
+	return "SuzuCloseInputStreamWriter"
+}
+
+// HandleFinalize は next.HandleFinalize を呼び、 ctx の終了時にパイプの書き手を閉じる
+// in.Request と ctx は変えず、署名・リトライ・エンドポイント解決などのミドルウェアには影響しない
+func (m *closeInputStreamWriterMiddleware) HandleFinalize(
+	ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler,
+) (middleware.FinalizeOutput, middleware.Metadata, error) {
+	// InitializeStreamWriter が ctx に設定したパイプの書き手を取得する
+	// ctx の終了を待つ goroutine を起動し、 ctx が終了したら書き手を閉じる
+	if writer := smithyhttp.GetInputStreamWriter(ctx); writer != nil {
+		stop := context.AfterFunc(ctx, func() {
+			_ = writer.Close()
+		})
+		// next.HandleFinalize が戻ったら goroutine を止める
+		defer stop()
+	}
+	return next.HandleFinalize(ctx, in)
+}
+
+// addCloseInputStreamWriterMiddleware は SDK の Finalize の並びの末尾に closeInputStreamWriterMiddleware を追加する
+// Finalize の並びの末尾は InitializeStreamWriter の直後であり、実行時に ctx からパイプの書き手を取得できる
+func addCloseInputStreamWriterMiddleware(stack *middleware.Stack) error {
+	return stack.Finalize.Add(&closeInputStreamWriterMiddleware{}, middleware.After)
 }
 
 // audioSendEndReason は、音声の送信を担当する goroutine が終了した理由

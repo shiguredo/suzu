@@ -1,6 +1,7 @@
 package suzu
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -74,12 +75,10 @@ func (b *blockingBodyForTest) CloseBody() {
 
 // TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting は、外部サービスへの接続の
 // 応答待ちの間に、リクエストのボディの読み取りがエラーになると、
-// ハンドラーが切断を検出して記録することを確認する
+// ハンドラーが切断を検出して記録し、終了することを確認する
 //
-// 接続の応答待ちでは、Handle が戻る場合と戻らない場合がある。戻るかどうかは実行のたびに
-// 変わるため、このテストでは確認しない。検出して切断として確定し、
-// BODY-READ-FAILED が記録されることを確認する。
-// Handle が戻ることの確認は、issues/0063-bug-fix-transcribe-body-pipe-blocks-handle.md で行う。
+// 検出して切断として確定し、 BODY-READ-FAILED が記録されることと、
+// Handle が戻ってハンドラーが終了することを確認する。
 func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	logs := captureLog(t)
 
@@ -105,11 +104,13 @@ func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	body := newBlockingBodyForTest(1)
 	t.Cleanup(body.CloseBody)
 
-	// ハンドラーは Handle が戻らないまま終わらない場合があるため、終了を待たない
-	// このテストで確認するのは、切断を検出して BODY-READ-FAILED が記録されることだけである
-	go handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(body))
+	handlerDone := make(chan struct{})
+	go func() {
+		defer close(handlerDone)
+		handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(body))
+	}()
 
-	// 音声を 1 つ読ませて、SDK の接続の応答待ちまで進める
+	// 音声を 1 つ読ませて、 SDK の接続の応答待ちまで進める
 	select {
 	case <-body.readDone:
 	case <-time.After(10 * time.Second):
@@ -123,11 +124,17 @@ func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	body.CloseBody()
 
 	// 切断として確定し、記録されることを確認する
-	//
-	// Handle が戻るかどうかに依らず、この記録は切断を検出した側が行うため、待てば必ず現れる
 	entries := waitForLogEntryFrom(logs, "BODY-READ-FAILED", 10*time.Second)
 	if !assert.Len(t, findLogs(entries, "BODY-READ-FAILED"), 1) {
 		t.Fatalf("ボディの読み取りのエラーのログが 1 件なかった: %s", logs.String())
+	}
+
+	// 切断を検出した後に Handle が戻り、ハンドラーが終了することを確認する
+	// 0063 の修正前は、接続の応答待ちで止まった SDK の writeLoop が戻らず、ハンドラーも終了しなかった
+	select {
+	case <-handlerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("切断を検出した後にハンドラーが戻らなかった")
 	}
 }
 
@@ -334,8 +341,7 @@ func TestCreateSpeechHandlerTreatsEOFAsNormalEnd(t *testing.T) {
 		handler.ServeHTTP(recorder, req)
 	}()
 
-	// AWS の応答待ちでは Handle が戻らないため、ここでは戻ることだけを待たない
-	// 空のボディでは、SDK に到達する前に opus2ogg が io.EOF で閉じる
+	// 空のボディでは、 SDK に到達する前に opus2ogg が io.EOF で閉じるため、ハンドラーは戻る
 	select {
 	case <-handlerDone:
 	case <-time.After(10 * time.Second):
@@ -344,4 +350,77 @@ func TestCreateSpeechHandlerTreatsEOFAsNormalEnd(t *testing.T) {
 
 	// 既存のリリース版と同じく、EOF は 200 で終わる
 	assert.Equal(t, http.StatusOK, recorder.Code, "ステータスコード")
+}
+
+// TestAmazonTranscribeV2StartReturnsOnContextCancel は、接続の応答待ちで止まっている
+// AmazonTranscribeV2.Start に ctx の終了を伝えると、 aws_http_response_header_timeout_ms の
+// 設定に関わらず 10 秒以内にエラーを返して戻ることを確認する
+func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		headerTimeoutMs int
+	}{
+		{"aws_http_response_header_timeout_ms が 0 (無制限) の場合", 0},
+		{"aws_http_response_header_timeout_ms が 60000 の場合", 60000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+
+			// 応答を返さない宛先に接続させ、接続の応答待ちで止める
+			setAwsEnvForTest(t, startSilentServerForTest(t))
+
+			config := Config{
+				ListenAddr:                     "127.0.0.1",
+				AwsRegion:                      "us-east-1",
+				DisableSilentPacket:            true,
+				AwsHTTPResponseHeaderTimeoutMs: tc.headerTimeoutMs,
+			}
+			header := soraHeader{
+				SoraChannelID:    "test-channel-id",
+				SoraSessionID:    "test-session-id",
+				SoraConnectionID: "test-connection-id",
+			}
+			at := NewAmazonTranscribeV2(config, "ja-JP", 48000, 1)
+
+			// opus2ogg で作った io.ReadCloser を Start に渡し、音声を 1 つ送らせる
+			body := newBlockingBodyForTest(1)
+			t.Cleanup(body.CloseBody)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			opusCh, _, _ := newOpusChannel(ctx, config, io.NopCloser(body), newPacketReaderOptions(config))
+			reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, nil, header)
+			if err != nil {
+				t.Fatalf("opus2ogg に失敗した: %v", err)
+			}
+			defer release()
+			defer reader.Close()
+
+			// Start は goroutine で呼ぶ
+			done := make(chan error, 1)
+			go func() {
+				_, err := at.Start(ctx, reader, header)
+				done <- err
+			}()
+
+			// 音声を 1 つ読ませて、 SDK の接続の応答待ちまで進める
+			select {
+			case <-body.readDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("音声が読まれなかった")
+			}
+			if !waitForLogEntry(logs, "Starting Amazon Transcribe stream", 10*time.Second) {
+				t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった: %s", logs.String())
+			}
+
+			// ctx を終了すると、 Start は 10 秒以内にエラーを返して戻る
+			cancel()
+			select {
+			case err := <-done:
+				assert.Error(t, err, "ctx の終了で Start はエラーを返す")
+			case <-time.After(10 * time.Second):
+				t.Fatal("ctx を終了しても Start が戻らなかった")
+			}
+		})
+	}
 }
