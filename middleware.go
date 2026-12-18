@@ -239,9 +239,14 @@ func (r *errorResponseRecorder) writeTo(w http.ResponseWriter) {
 // Sora の audio_streaming_url や LB のヘルスチェックのパスを末尾スラッシュ付きで設定していても、
 // 末尾スラッシュなしのルートとして受け付けるため
 // パスが "/" の場合と、末尾がスラッシュでない場合は r をそのまま返す
+//
+// 取り除くのは、エスケープされていないリテラルのスラッシュだけである。%2F (または %2f) で終わるパスは取り除かない
+// デコード後の Path で判定すると、/speech%2F の Path は /speech/ になるため、末尾のスラッシュを誤って取り除いてしまう
 func removeTrailingSlash(r *http.Request) *http.Request {
 	path := r.URL.Path
-	if len(path) <= 1 || !strings.HasSuffix(path, "/") {
+	// 取り除くかどうかは、エスケープされたパス (EscapedPath) の末尾の 1 文字で判定する
+	// EscapedPath が RawPath を返すのは RawPath が Path のエンコードとして正しい場合であり、その場合の末尾が / なら RawPath の末尾も / である
+	if len(path) <= 1 || !strings.HasSuffix(r.URL.EscapedPath(), "/") {
 		return r
 	}
 
@@ -249,7 +254,8 @@ func removeTrailingSlash(r *http.Request) *http.Request {
 	r2 := r.WithContext(r.Context())
 	u := *r.URL
 	u.Path = strings.TrimSuffix(path, "/")
-	// RawPath が Path のエンコードとして正しくなくなった場合、URL.EscapedPath は RawPath を使わずに Path から組み立てる
+	// RawPath が空でない場合は、Path と一緒に RawPath の末尾のスラッシュも取り除く
+	// RawPath が Path のエンコードとして正しくなくなる場合、URL.EscapedPath は RawPath を使わずに Path から組み立てる
 	u.RawPath = strings.TrimSuffix(u.RawPath, "/")
 	r2.URL = &u
 	// アクセスログの uri は取り除いた後のパスにする
