@@ -133,7 +133,6 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 // パイプの Read を解くのは、 HTTP/1.1 と同じく書き手の Close である
 type closeInputStreamWriterMiddleware struct{}
 
-// ID はミドルウェアの識別子を返す
 func (m *closeInputStreamWriterMiddleware) ID() string {
 	return "SuzuCloseInputStreamWriter"
 }

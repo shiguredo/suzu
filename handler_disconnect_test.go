@@ -396,7 +396,6 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 			defer release()
 			defer reader.Close()
 
-			// Start は goroutine で呼ぶ
 			done := make(chan error, 1)
 			go func() {
 				_, err := at.Start(ctx, reader, header)
