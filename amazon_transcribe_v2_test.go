@@ -120,6 +120,8 @@ func TestCloseInputStreamWriterMiddleware_HandleFinalize(t *testing.T) {
 	var (
 		requestToMiddleware interface{}
 		requestToNext       interface{}
+		ctxToMiddleware     context.Context
+		ctxToNext           context.Context
 		writer              io.WriteCloser
 		stream              io.Reader
 		writeDone           chan error
@@ -130,6 +132,7 @@ func TestCloseInputStreamWriterMiddleware_HandleFinalize(t *testing.T) {
 	// ctx にパイプの書き手を設定するため、 InitializeStreamWriter を通してから追加したミドルウェアを呼ぶ
 	next := middleware.FinalizeHandlerFunc(func(ctx context.Context, in middleware.FinalizeInput) (middleware.FinalizeOutput, middleware.Metadata, error) {
 		requestToNext = in.Request
+		ctxToNext = ctx
 		writer = smithyhttp.GetInputStreamWriter(ctx)
 		req, ok := in.Request.(*smithyhttp.Request)
 		if !ok {
@@ -152,6 +155,7 @@ func TestCloseInputStreamWriterMiddleware_HandleFinalize(t *testing.T) {
 	mw := &closeInputStreamWriterMiddleware{}
 	wrapper := middleware.FinalizeHandlerFunc(func(ctx context.Context, in middleware.FinalizeInput) (middleware.FinalizeOutput, middleware.Metadata, error) {
 		requestToMiddleware = in.Request
+		ctxToMiddleware = ctx
 		return mw.HandleFinalize(ctx, in, next)
 	})
 
@@ -168,8 +172,9 @@ func TestCloseInputStreamWriterMiddleware_HandleFinalize(t *testing.T) {
 		t.Fatal("next が呼ばれなかった")
 	}
 
-	// in.Request をそのまま next に渡す
+	// in.Request と ctx をそのまま next に渡す
 	assert.Same(t, requestToMiddleware, requestToNext)
+	assert.Equal(t, ctxToMiddleware, ctxToNext)
 	// InitializeStreamWriter が ctx に設定したパイプの書き手を取得できる
 	require.NotNil(t, writer)
 
