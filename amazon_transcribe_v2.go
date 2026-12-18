@@ -100,7 +100,8 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 		config.WithRegion(c.AwsRegion),
 		config.WithHTTPClient(httpClient),
 		config.WithClientLogMode(clientLogMode),
-		// ctx の終了でイベントストリームのリクエストボディのパイプを閉じ、 writeLoop が Read で止まったままにならないようにする
+		// ctx の終了でイベントストリームのリクエストボディのパイプの書き手を閉じ、パイプの Read を終わらせる
+		// HTTP/1.1 では writeLoop が、 HTTP/2 では writeRequestBody がパイプの Read で止まったままになるため
 		config.WithAPIOptions([]func(*middleware.Stack) error{
 			addCloseInputStreamWriterMiddleware,
 		}),
@@ -126,8 +127,10 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 // smithy-go が設定したパイプの書き手 (io.PipeWriter) を閉じる Finalize ミドルウェア
 //
 // イベントの SerializeEventMessage は応答のあとに始まるため、応答前はパイプへ書く側がいない
-// net/http の persistConn.writeLoop はパイプの io.PipeReader.Read で止まり、接続を閉じても戻らない
+// HTTP/1.1 では、 net/http の persistConn.writeLoop はパイプの io.PipeReader.Read で止まり、接続を閉じても戻らない
 // 書き手を閉じると Read が戻り、 writeLoopDone が閉じて roundTrip が戻る
+// HTTPS (HTTP/2) では、 RoundTrip は writeLoopDone を待たず、 ctx の終了で戻る
+// パイプの Read を解くのは、 HTTP/1.1 と同じく書き手の Close である
 type closeInputStreamWriterMiddleware struct{}
 
 // ID はミドルウェアの識別子を返す
