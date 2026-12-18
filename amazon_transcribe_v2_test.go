@@ -133,7 +133,7 @@ func TestCloseInputStreamWriterMiddleware_HandleFinalize(t *testing.T) {
 		writer = smithyhttp.GetInputStreamWriter(ctx)
 		req, ok := in.Request.(*smithyhttp.Request)
 		if !ok {
-			return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("in.Request が *smithyhttp.Request ではない: %T", in.Request)
+			return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("in.Request が *smithyhttp.Request ではない : %T", in.Request)
 		}
 		stream = req.GetStream()
 
@@ -179,7 +179,7 @@ func TestCloseInputStreamWriterMiddleware_HandleFinalize(t *testing.T) {
 	// writeDone はバッファ 1 のため、 cancel の後に受信するだけでは、すでに閉じられていても通ってしまう
 	select {
 	case err := <-writeDone:
-		t.Fatalf("ctx を終了する前にパイプの読み取りが戻った: %v", err)
+		t.Fatalf("ctx を終了する前にパイプの読み取りが戻った : %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 
@@ -217,7 +217,7 @@ func TestCloseInputStreamWriterMiddleware_KeepsWriterOpenAfterNextReturns(t *tes
 		writer = smithyhttp.GetInputStreamWriter(ctx)
 		req, ok := in.Request.(*smithyhttp.Request)
 		if !ok {
-			return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("in.Request が *smithyhttp.Request ではない: %T", in.Request)
+			return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("in.Request が *smithyhttp.Request ではない : %T", in.Request)
 		}
 		stream = req.GetStream()
 
@@ -306,12 +306,12 @@ func TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware(t *tes
 
 	// Signing と InitializeStreamWriter が並びに残っている
 	signing := indexOf("Signing")
-	require.NotEqual(t, -1, signing, "Signing が Finalize の並びにない: %v", finalizeIDs)
+	require.NotEqual(t, -1, signing, "Signing が Finalize の並びにない : %v", finalizeIDs)
 	initStream := indexOf("InitializeStreamWriter")
-	require.NotEqual(t, -1, initStream, "InitializeStreamWriter が Finalize の並びにない: %v", finalizeIDs)
+	require.NotEqual(t, -1, initStream, "InitializeStreamWriter が Finalize の並びにない : %v", finalizeIDs)
 	// 追加したミドルウェアが InitializeStreamWriter より後に実行される
 	mw := indexOf("SuzuCloseInputStreamWriter")
-	require.NotEqual(t, -1, mw, "追加したミドルウェアが Finalize の並びにない: %v", finalizeIDs)
-	assert.Less(t, signing, initStream, "Signing は InitializeStreamWriter より前にある: %v", finalizeIDs)
-	assert.Less(t, initStream, mw, "追加したミドルウェアは InitializeStreamWriter より後にある: %v", finalizeIDs)
+	require.NotEqual(t, -1, mw, "追加したミドルウェアが Finalize の並びにない : %v", finalizeIDs)
+	assert.Less(t, signing, initStream, "Signing は InitializeStreamWriter より前にある : %v", finalizeIDs)
+	assert.Less(t, initStream, mw, "追加したミドルウェアは InitializeStreamWriter より後にある : %v", finalizeIDs)
 }

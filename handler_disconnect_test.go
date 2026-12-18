@@ -117,7 +117,7 @@ func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 		t.Fatal("リクエストのボディの音声が読まれなかった")
 	}
 	if !waitForLogEntry(logs, "Starting Amazon Transcribe stream", 10*time.Second) {
-		t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった: %s", logs.String())
+		t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった : %s", logs.String())
 	}
 
 	// クライアントの切断を再現するため、ボディの Read をエラーにする
@@ -360,7 +360,7 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 		name            string
 		headerTimeoutMs int
 	}{
-		{"aws_http_response_header_timeout_ms が 0 (無制限) の場合", 0},
+		{"aws_http_response_header_timeout_ms が 0（無制限）の場合", 0},
 		{"aws_http_response_header_timeout_ms が 60000 の場合", 60000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -391,7 +391,7 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 			opusCh, _, _ := newOpusChannel(ctx, config, io.NopCloser(body), newPacketReaderOptions(config))
 			reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, nil, header)
 			if err != nil {
-				t.Fatalf("opus2ogg に失敗した: %v", err)
+				t.Fatalf("opus2ogg に失敗した : %v", err)
 			}
 			defer release()
 			defer reader.Close()
@@ -410,7 +410,7 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 				t.Fatal("音声が読まれなかった")
 			}
 			if !waitForLogEntry(logs, "Starting Amazon Transcribe stream", 10*time.Second) {
-				t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった: %s", logs.String())
+				t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった : %s", logs.String())
 			}
 
 			// ctx を終了すると、 Start は 10 秒以内にエラーを返して戻る
