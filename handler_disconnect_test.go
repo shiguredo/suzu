@@ -1,17 +1,23 @@
 package suzu
 
 import (
+	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -74,12 +80,10 @@ func (b *blockingBodyForTest) CloseBody() {
 
 // TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting は、外部サービスへの接続の
 // 応答待ちの間に、リクエストのボディの読み取りがエラーになると、
-// ハンドラーが切断を検出して記録することを確認する
+// ハンドラーが切断を検出して記録し、終了することを確認する
 //
-// 接続の応答待ちでは、Handle が戻る場合と戻らない場合がある。戻るかどうかは実行のたびに
-// 変わるため、このテストでは確認しない。検出して切断として確定し、
-// BODY-READ-FAILED が記録されることを確認する。
-// Handle が戻ることの確認は、issues/0063-bug-fix-transcribe-body-pipe-blocks-handle.md で行う。
+// 検出して切断として確定し、 BODY-READ-FAILED が記録されることと、
+// Handle が戻ってハンドラーが終了することを確認する。
 func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	logs := captureLog(t)
 
@@ -105,29 +109,37 @@ func TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting(t *testing.T) {
 	body := newBlockingBodyForTest(1)
 	t.Cleanup(body.CloseBody)
 
-	// ハンドラーは Handle が戻らないまま終わらない場合があるため、終了を待たない
-	// このテストで確認するのは、切断を検出して BODY-READ-FAILED が記録されることだけである
-	go handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(body))
+	handlerDone := make(chan struct{})
+	go func() {
+		defer close(handlerDone)
+		handler.ServeHTTP(httptest.NewRecorder(), newSpeechRequest(body))
+	}()
 
-	// 音声を 1 つ読ませて、SDK の接続の応答待ちまで進める
+	// 音声を 1 つ読ませて、 SDK の接続の応答待ちまで進める
 	select {
 	case <-body.readDone:
 	case <-time.After(10 * time.Second):
 		t.Fatal("リクエストのボディの音声が読まれなかった")
 	}
 	if !waitForLogEntry(logs, "Starting Amazon Transcribe stream", 10*time.Second) {
-		t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった: %s", logs.String())
+		t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった : %s", logs.String())
 	}
 
 	// クライアントの切断を再現するため、ボディの Read をエラーにする
 	body.CloseBody()
 
 	// 切断として確定し、記録されることを確認する
-	//
-	// Handle が戻るかどうかに依らず、この記録は切断を検出した側が行うため、待てば必ず現れる
 	entries := waitForLogEntryFrom(logs, "BODY-READ-FAILED", 10*time.Second)
 	if !assert.Len(t, findLogs(entries, "BODY-READ-FAILED"), 1) {
 		t.Fatalf("ボディの読み取りのエラーのログが 1 件なかった: %s", logs.String())
+	}
+
+	// 切断を検出した後に Handle が戻り、ハンドラーが終了することを確認する
+	// 修正前は、接続の応答待ちで止まった SDK の writeLoop が戻らず、ハンドラーも終了しなかった
+	select {
+	case <-handlerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("切断を検出した後にハンドラーが戻らなかった")
 	}
 }
 
@@ -334,8 +346,7 @@ func TestCreateSpeechHandlerTreatsEOFAsNormalEnd(t *testing.T) {
 		handler.ServeHTTP(recorder, req)
 	}()
 
-	// AWS の応答待ちでは Handle が戻らないため、ここでは戻ることだけを待たない
-	// 空のボディでは、SDK に到達する前に opus2ogg が io.EOF で閉じる
+	// 空のボディでは、 SDK に到達する前に opus2ogg が io.EOF で閉じるため、ハンドラーは戻る
 	select {
 	case <-handlerDone:
 	case <-time.After(10 * time.Second):
@@ -344,4 +355,215 @@ func TestCreateSpeechHandlerTreatsEOFAsNormalEnd(t *testing.T) {
 
 	// 既存のリリース版と同じく、EOF は 200 で終わる
 	assert.Equal(t, http.StatusOK, recorder.Code, "ステータスコード")
+}
+
+// TestAmazonTranscribeV2StartReturnsOnContextCancel は、接続の応答待ちで止まっている
+// AmazonTranscribeV2.Start に ctx の終了を伝えると、 aws_http_response_header_timeout_ms の
+// 設定に関わらず 10 秒以内にエラーを返して戻ることを確認する
+func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		headerTimeoutMs int
+	}{
+		{"aws_http_response_header_timeout_ms が 0（無制限）の場合", 0},
+		{"aws_http_response_header_timeout_ms が 60000 の場合", 60000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+
+			// 応答を返さない宛先に接続させ、接続の応答待ちで止める
+			setAwsEnvForTest(t, startSilentServerForTest(t))
+
+			config := Config{
+				ListenAddr:                     "127.0.0.1",
+				AwsRegion:                      "us-east-1",
+				DisableSilentPacket:            true,
+				AwsHTTPResponseHeaderTimeoutMs: tc.headerTimeoutMs,
+			}
+			header := soraHeader{
+				SoraChannelID:    "test-channel-id",
+				SoraSessionID:    "test-session-id",
+				SoraConnectionID: "test-connection-id",
+			}
+			at := NewAmazonTranscribeV2(config, "ja-JP", 48000, 1)
+
+			// opus2ogg で作った io.ReadCloser を Start に渡し、音声を 1 つ送らせる
+			body := newBlockingBodyForTest(1)
+			t.Cleanup(body.CloseBody)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			opusCh, _, _ := newOpusChannel(ctx, config, io.NopCloser(body), newPacketReaderOptions(config))
+			reader, release, err := opus2ogg(ctx, opusCh, 48000, 1, nil, header)
+			if err != nil {
+				t.Fatalf("opus2ogg に失敗した : %v", err)
+			}
+			defer release()
+			defer reader.Close()
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := at.Start(ctx, reader, header)
+				done <- err
+			}()
+
+			// 音声を 1 つ読ませて、 SDK の接続の応答待ちまで進める
+			select {
+			case <-body.readDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("音声が読まれなかった")
+			}
+			if !waitForLogEntry(logs, "Starting Amazon Transcribe stream", 10*time.Second) {
+				t.Fatalf("Amazon Transcribe の接続を開始したログが出なかった : %s", logs.String())
+			}
+
+			// ctx を終了すると、 Start は 10 秒以内にエラーを返して戻る
+			cancel()
+			select {
+			case err := <-done:
+				assert.Error(t, err, "ctx の終了で Start はエラーを返す")
+			case <-time.After(10 * time.Second):
+				t.Fatal("ctx を終了しても Start が戻らなかった")
+			}
+		})
+	}
+}
+
+// startSilentHTTPSServerForTest は、 HTTPS (HTTP/2) で接続を受け付けるが、応答を返さない宛先を起動する
+// httptest.Server の TLS を有効にし、 EnableHTTP2 で ALPN の h2 を使えるようにする
+// サーバーの証明書を CA として SSL_CERT_FILE に書き出し、 AWS SDK の HTTP クライアントが証明書を検証できるようにする
+//
+// 返す channel には、ハンドラーに届いたリクエストのプロトコル (r.Proto) が 1 つだけ送られる
+func startSilentHTTPSServerForTest(t *testing.T) (string, <-chan string) {
+	t.Helper()
+
+	// ハンドラーに届いたリクエストのプロトコルをテストに知らせる
+	protoCh := make(chan string, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case protoCh <- r.Proto:
+		default:
+		}
+		// 応答を返さず、クライアントが接続を切るまで待つ
+		<-r.Context().Done()
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	// テスト用のサーバーの証明書を CA として SSL_CERT_FILE に設定する
+	// Go 1.27 では、 darwin でも SSL_CERT_FILE が設定されている場合、システムの証明書の代わりにそのファイルをルートとして使う
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatalf("証明書の書き出しに失敗した : %v", err)
+	}
+	t.Setenv("SSL_CERT_FILE", caFile)
+
+	return srv.URL, protoCh
+}
+
+// captureInputStreamWriterForTest は、 Finalize の並びの末尾で、 InitializeStreamWriter が設定した
+// イベントストリームの入力パイプの書き手を記録するテスト用のミドルウェア
+type captureInputStreamWriterForTest struct {
+	// entered は HandleFinalize に入って書き手を記録したときに閉じる
+	entered chan struct{}
+	// writer は ctx から取得したパイプの書き手
+	writer io.WriteCloser
+}
+
+// ID は smithy-go のミドルウェアの識別子を返す
+func (m *captureInputStreamWriterForTest) ID() string {
+	return "SuzuTestCaptureInputStreamWriter"
+}
+
+// HandleFinalize は ctx からパイプの書き手を取得して記録し、 next へそのまま渡す
+func (m *captureInputStreamWriterForTest) HandleFinalize(
+	ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler,
+) (middleware.FinalizeOutput, middleware.Metadata, error) {
+	// 並びの末尾で実行されるため、 InitializeStreamWriter が ctx に設定した書き手を取得できる
+	m.writer = smithyhttp.GetInputStreamWriter(ctx)
+	close(m.entered)
+	return next.HandleFinalize(ctx, in)
+}
+
+// TestAmazonTranscribeV2StartClosesInputStreamWriterOnHTTP2Cancel は、 HTTPS (HTTP/2) で応答を返さない宛先に
+// 接続している StartStreamTranscription の ctx を終了すると、イベントストリームの入力パイプの書き手が閉じられ、
+// writeRequestBody の body.Read が戻ることを確認する
+//
+// HTTP/1.1 の経路は TestAmazonTranscribeV2StartReturnsOnContextCancel で確認する
+// HTTP/2 の RoundTrip は writeLoopDone を待たずに ctx の終了で戻るため、書き手が閉じられることを直接確認する
+func TestAmazonTranscribeV2StartClosesInputStreamWriterOnHTTP2Cancel(t *testing.T) {
+	// HTTPS の無言サーバを立て、 AWS SDK の HTTP クライアントの接続先をそこに向ける
+	endpoint, protoCh := startSilentHTTPSServerForTest(t)
+	setAwsEnvForTest(t, endpoint)
+
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		AwsRegion:           "us-east-1",
+		DisableSilentPacket: true,
+	}
+	client, err := NewAmazonTranscribeClientV2(config)
+	if err != nil {
+		t.Fatalf("クライアントの生成に失敗した : %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// Finalize の並びの末尾にテスト用のミドルウェアを追加し、 InitializeStreamWriter が設定した書き手を取得する
+	capture := &captureInputStreamWriterForTest{entered: make(chan struct{})}
+	apiOption := func(stack *middleware.Stack) error {
+		return stack.Finalize.Add(capture, middleware.After)
+	}
+
+	at := NewAmazonTranscribeV2(config, "ja-JP", 48000, 1)
+	input := NewStartStreamTranscriptionInputV2(at)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.StartStreamTranscription(ctx, &input, transcribestreaming.WithAPIOptions(apiOption))
+		done <- err
+	}()
+
+	select {
+	case <-capture.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Finalize ミドルウェアが呼ばれなかった")
+	}
+
+	// HTTPS の宛先に HTTP/2 で接続できている
+	select {
+	case proto := <-protoCh:
+		assert.Equal(t, "HTTP/2.0", proto, "リクエストのプロトコル")
+	case <-time.After(10 * time.Second):
+		t.Fatal("サーバーにリクエストが届かなかった")
+	}
+
+	if capture.writer == nil {
+		t.Fatal("InitializeStreamWriter が設定したパイプの書き手を取得できなかった")
+	}
+
+	// ctx を終了すると、 StartStreamTranscription は 10 秒以内にエラーを返して戻る
+	cancel()
+	select {
+	case err := <-done:
+		assert.Error(t, err, "ctx の終了で StartStreamTranscription はエラーを返す")
+	case <-time.After(10 * time.Second):
+		t.Fatal("ctx を終了しても StartStreamTranscription が戻らなかった")
+	}
+
+	// 書き手が閉じられていれば、 writeRequestBody の body.Read は io.EOF で戻る
+	// 閉じられていない場合、 io.PipeWriter.Write は読み手に届くか、ブロックする
+	writeErr := make(chan error, 1)
+	go func() {
+		_, err := capture.writer.Write([]byte("after cancel"))
+		writeErr <- err
+	}()
+	select {
+	case err := <-writeErr:
+		assert.ErrorIs(t, err, io.ErrClosedPipe, "ctx を終了した後に書き手へ書き込むと io.ErrClosedPipe になる")
+	case <-time.After(10 * time.Second):
+		t.Fatal("書き手が閉じられなかった (Write が戻らなかった)")
+	}
 }

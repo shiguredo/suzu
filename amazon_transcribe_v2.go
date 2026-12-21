@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	zlog "github.com/rs/zerolog/log"
 )
@@ -98,6 +100,15 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 		config.WithRegion(c.AwsRegion),
 		config.WithHTTPClient(httpClient),
 		config.WithClientLogMode(clientLogMode),
+		// ctx の終了でイベントストリームのリクエストボディのパイプの書き手を閉じ、パイプの Read を終わらせる
+		// HTTP/1.1 では writeLoop が、 HTTP/2 では writeRequestBody がパイプの Read で止まったままになるため
+		//
+		// aws-sdk-go-v2 の操作は、 smithy-go (AWS SDK が内部で使っているミドルウェアのフレームワーク) の
+		// ミドルウェアのスタックで実行される。 config.WithAPIOptions で渡す関数は、操作ごとにスタックを
+		// 組み立てたあとに呼ばれ、スタックにミドルウェアを追加できる
+		config.WithAPIOptions([]func(*middleware.Stack) error{
+			addCloseInputStreamWriterMiddleware,
+		}),
 	}
 
 	if c.AwsProfile != "" {
@@ -114,6 +125,71 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 
 	client := transcribestreaming.NewFromConfig(cfg)
 	return client, nil
+}
+
+// closeInputStreamWriterMiddleware は、 ctx が終了したら、イベントストリームのリクエストボディに
+// smithy-go が設定したパイプの書き手 (io.PipeWriter) を閉じる Finalize ミドルウェア
+//
+// smithy-go のミドルウェアは、 AWS SDK (aws-sdk-go-v2) の操作を実行するときに、操作ごとに組み立てられる
+// スタックの各段 (Initialize → Serialize → Build → Finalize → Deserialize の順) に並ぶ処理である
+// 各ミドルウェアは next を呼んで次のミドルウェアに処理を渡し、戻り値を受け取る
+// このミドルウェアは Finalize の段に追加される
+//
+// イベントストリームの操作では、 smithy-go の InitializeStreamWriter (Finalize の段のミドルウェア) が
+// リクエストボディに io.Pipe を作り、パイプの書き手を ctx に設定する
+// このミドルウェアは、それを smithyhttp.GetInputStreamWriter(ctx) で取得して、 ctx の終了時に閉じる
+//
+// イベントの SerializeEventMessage は応答のあとに始まるため、応答前はパイプへ書く側がいない
+// HTTP/1.1 では、 net/http の persistConn.writeLoop はパイプの io.PipeReader.Read で止まり、接続を閉じても戻らない
+// 書き手を閉じると Read が戻り、 writeLoopDone が閉じて roundTrip が戻る
+// HTTPS (HTTP/2) では、 RoundTrip は writeLoopDone を待たず、 ctx の終了で戻る
+// パイプの Read を解くのは、 HTTP/1.1 と同じく書き手の Close である
+type closeInputStreamWriterMiddleware struct{}
+
+func (m *closeInputStreamWriterMiddleware) ID() string {
+	return "SuzuCloseInputStreamWriter"
+}
+
+// HandleFinalize は next.HandleFinalize を呼び、 ctx の終了時にパイプの書き手を閉じる
+// smithy-go の Finalize ミドルウェアは、 Finalize の段を受けるハンドラーを next として受け取り、
+// next.HandleFinalize を呼んで後段の処理 (ここでは初期化されたリクエストを送信する処理) に処理を渡す
+// in.Request と ctx は変えず、署名・リトライ・エンドポイント解決などのミドルウェアには影響しない
+func (m *closeInputStreamWriterMiddleware) HandleFinalize(
+	ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler,
+) (middleware.FinalizeOutput, middleware.Metadata, error) {
+	// InitializeStreamWriter が ctx に設定したパイプの書き手を取得する
+	// ctx が終了したら、AfterFunc が別の goroutine で書き手を閉じる
+	writer := smithyhttp.GetInputStreamWriter(ctx)
+	if writer == nil {
+		return next.HandleFinalize(ctx, in)
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = writer.Close()
+	})
+
+	out, metadata, err := next.HandleFinalize(ctx, in)
+
+	// ctx の終了と stop が競合すると、 ctx が終了しているのに AfterFunc の Close が走らない場合がある
+	// cancelCtx の cancel は done を閉じてから子を同期で cancel するため、その間に stop が登録を外せてしまう
+	// next.HandleFinalize が戻った時点で ctx が終了している場合は、ここで確実に書き手を閉じる
+	// PipeWriter.Close は二度呼んでも nil を返す
+	if ctx.Err() != nil {
+		_ = writer.Close()
+	}
+	// next.HandleFinalize が戻った時点で、書き手を閉じる処理が未実行なら AfterFunc の登録を外す
+	// stop は実行中の Close の完了は待たない
+	stop()
+	return out, metadata, err
+}
+
+// addCloseInputStreamWriterMiddleware は SDK の Finalize の並びの末尾に closeInputStreamWriterMiddleware を追加する
+// stack は smithy-go のミドルウェアのスタックで、 Finalize の段のミドルウェアの並びは stack.Finalize にある
+// middleware.After を指定すると、並びの末尾に追加される (並びの先頭から順に実行される)
+//
+// Finalize の並びの末尾は InitializeStreamWriter の直後であり、実行時に ctx からパイプの書き手を取得できる
+// (SDK が操作のミドルウェアを登録したあとに APIOptions が呼ばれるため、 InitializeStreamWriter は登録済みである)
+func addCloseInputStreamWriterMiddleware(stack *middleware.Stack) error {
+	return stack.Finalize.Add(&closeInputStreamWriterMiddleware{}, middleware.After)
 }
 
 // audioSendEndReason は、音声の送信を担当する goroutine が終了した理由
