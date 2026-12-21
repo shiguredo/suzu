@@ -23,17 +23,26 @@ func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(
 	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
 
+	disableKeepAlives := true
+	idleConnTimeoutSec := 90
+	maxIdleConns := 100
+	maxIdleConnsPerHost := 10
+	maxConnsPerHost := 20
+	responseHeaderTimeoutMs := 1234
+	expectContinueTimeoutMs := 567
+	tlsHandshakeTimeoutMs := 8901
+
 	c := Config{
 		Debug:                          true,
 		AwsRegion:                      "ap-northeast-1",
-		AwsHTTPDisableKeepAlives:       true,
-		AwsHTTPIdleConnTimeoutSec:      90,
-		AwsHTTPMaxIdleConns:            100,
-		AwsHTTPMaxIdleConnsPerHost:     10,
-		AwsHTTPMaxConnsPerHost:         20,
-		AwsHTTPResponseHeaderTimeoutMs: 1234,
-		AwsHTTPExpectContinueTimeoutMs: 567,
-		AwsHTTPTLSHandshakeTimeoutMs:   8901,
+		AwsHTTPDisableKeepAlives:       &disableKeepAlives,
+		AwsHTTPIdleConnTimeoutSec:      &idleConnTimeoutSec,
+		AwsHTTPMaxIdleConns:            &maxIdleConns,
+		AwsHTTPMaxIdleConnsPerHost:     &maxIdleConnsPerHost,
+		AwsHTTPMaxConnsPerHost:         &maxConnsPerHost,
+		AwsHTTPResponseHeaderTimeoutMs: &responseHeaderTimeoutMs,
+		AwsHTTPExpectContinueTimeoutMs: &expectContinueTimeoutMs,
+		AwsHTTPTLSHandshakeTimeoutMs:   &tlsHandshakeTimeoutMs,
 	}
 
 	client, err := NewAmazonTranscribeClientV2(c)
@@ -57,14 +66,14 @@ func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(
 	require.True(t, ok)
 
 	tr := httpClient.GetTransport()
-	assert.Equal(t, c.AwsHTTPDisableKeepAlives, tr.DisableKeepAlives)
-	assert.Equal(t, time.Duration(c.AwsHTTPIdleConnTimeoutSec)*time.Second, tr.IdleConnTimeout)
-	assert.Equal(t, c.AwsHTTPMaxIdleConns, tr.MaxIdleConns)
-	assert.Equal(t, c.AwsHTTPMaxIdleConnsPerHost, tr.MaxIdleConnsPerHost)
-	assert.Equal(t, c.AwsHTTPMaxConnsPerHost, tr.MaxConnsPerHost)
-	assert.Equal(t, time.Duration(c.AwsHTTPResponseHeaderTimeoutMs)*time.Millisecond, tr.ResponseHeaderTimeout)
-	assert.Equal(t, time.Duration(c.AwsHTTPExpectContinueTimeoutMs)*time.Millisecond, tr.ExpectContinueTimeout)
-	assert.Equal(t, time.Duration(c.AwsHTTPTLSHandshakeTimeoutMs)*time.Millisecond, tr.TLSHandshakeTimeout)
+	assert.Equal(t, *c.AwsHTTPDisableKeepAlives, tr.DisableKeepAlives)
+	assert.Equal(t, time.Duration(*c.AwsHTTPIdleConnTimeoutSec)*time.Second, tr.IdleConnTimeout)
+	assert.Equal(t, *c.AwsHTTPMaxIdleConns, tr.MaxIdleConns)
+	assert.Equal(t, *c.AwsHTTPMaxIdleConnsPerHost, tr.MaxIdleConnsPerHost)
+	assert.Equal(t, *c.AwsHTTPMaxConnsPerHost, tr.MaxConnsPerHost)
+	assert.Equal(t, time.Duration(*c.AwsHTTPResponseHeaderTimeoutMs)*time.Millisecond, tr.ResponseHeaderTimeout)
+	assert.Equal(t, time.Duration(*c.AwsHTTPExpectContinueTimeoutMs)*time.Millisecond, tr.ExpectContinueTimeout)
+	assert.Equal(t, time.Duration(*c.AwsHTTPTLSHandshakeTimeoutMs)*time.Millisecond, tr.TLSHandshakeTimeout)
 }
 
 // aws_http_* をすべて未設定にした場合は、aws_profile の有無にかかわらず、各項目が AWS SDK の既定の
@@ -110,6 +119,44 @@ aws_secret_access_key = profile-a-secret-key
 			assert.Equal(t, time.Duration(10)*time.Second, tr.TLSHandshakeTimeout)
 		})
 	}
+}
+
+// aws_http_* に 0 を指定した場合は、その値 (0) が Transport に設定されることを確認する
+// net/http の Transport では、 IdleConnTimeout, MaxIdleConns, MaxConnsPerHost, ExpectContinueTimeout,
+// TLSHandshakeTimeout の 0 が無制限 (タイムアウトなし) になる
+func TestNewAmazonTranscribeClientV2_ZeroHTTPOptionsAreApplied(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+
+	zero := 0
+	disableKeepAlives := false
+	c := Config{
+		AwsRegion:                      "ap-northeast-1",
+		AwsHTTPDisableKeepAlives:       &disableKeepAlives,
+		AwsHTTPIdleConnTimeoutSec:      &zero,
+		AwsHTTPMaxIdleConns:            &zero,
+		AwsHTTPMaxIdleConnsPerHost:     &zero,
+		AwsHTTPMaxConnsPerHost:         &zero,
+		AwsHTTPResponseHeaderTimeoutMs: &zero,
+		AwsHTTPExpectContinueTimeoutMs: &zero,
+		AwsHTTPTLSHandshakeTimeoutMs:   &zero,
+	}
+
+	client, err := NewAmazonTranscribeClientV2(c)
+	require.NoError(t, err)
+
+	httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
+	require.True(t, ok)
+
+	tr := httpClient.GetTransport()
+	assert.False(t, tr.DisableKeepAlives)
+	assert.Equal(t, time.Duration(0), tr.IdleConnTimeout, "IdleConnTimeout は 0 (無制限) になる")
+	assert.Equal(t, 0, tr.MaxIdleConns, "MaxIdleConns は 0 (無制限) になる")
+	assert.Equal(t, 0, tr.MaxIdleConnsPerHost)
+	assert.Equal(t, 0, tr.MaxConnsPerHost, "MaxConnsPerHost は 0 (無制限) になる")
+	assert.Equal(t, time.Duration(0), tr.ResponseHeaderTimeout)
+	assert.Equal(t, time.Duration(0), tr.ExpectContinueTimeout, "ExpectContinueTimeout は 0 (待ち時間なし) になる")
+	assert.Equal(t, time.Duration(0), tr.TLSHandshakeTimeout, "TLSHandshakeTimeout は 0 (タイムアウトなし) になる")
 }
 
 // debug が無効の場合は、SDK のログを一切有効にしないことを確認する

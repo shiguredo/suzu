@@ -65,8 +65,8 @@
   - @voluntas
 - [CHANGE] config.ini の aws_http_* を設定していない項目は AWS SDK の既定の HTTP クライアントの設定を使うようにする
   - aws_profile の有無にかかわらず、 aws_http_* を設定していない項目は AWS SDK の既定値になり、プロキシの環境変数 (HTTPS_PROXY, NO_PROXY など) が反映される
-  - aws_http_* に 0 (真偽値は false) を指定した場合も未設定として扱い、 AWS SDK の既定値になる
-  - 未設定または 0 を指定した場合に挙動が変わる項目は次の通り (括弧内は変更前から変更後)
+  - aws_http_* に 0 (真偽値は false) を指定した場合はその値が使われ、 0 で無制限にできる項目は無制限のままになる
+  - 未設定の場合に挙動が変わる項目は次の通り (括弧内は変更前から変更後)
     - aws_http_idle_conn_timeout_sec (無制限から 90 秒に変更)
     - aws_http_max_idle_conns (無制限から 100 に変更)
     - aws_http_max_idle_conns_per_host (2 から 10 に変更)
