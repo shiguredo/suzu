@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -51,11 +53,10 @@ func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(
 	assert.False(t, opts.ClientLogMode.IsRequestWithBody())
 	assert.False(t, opts.ClientLogMode.IsResponseWithBody())
 
-	httpClient, ok := opts.HTTPClient.(*http.Client)
+	httpClient, ok := opts.HTTPClient.(*awshttp.BuildableClient)
 	require.True(t, ok)
 
-	tr, ok := httpClient.Transport.(*http.Transport)
-	require.True(t, ok)
+	tr := httpClient.GetTransport()
 	assert.Equal(t, c.AwsHTTPDisableKeepAlives, tr.DisableKeepAlives)
 	assert.Equal(t, time.Duration(c.AwsHTTPIdleConnTimeoutSec)*time.Second, tr.IdleConnTimeout)
 	assert.Equal(t, c.AwsHTTPMaxIdleConns, tr.MaxIdleConns)
@@ -64,6 +65,51 @@ func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(
 	assert.Equal(t, time.Duration(c.AwsHTTPResponseHeaderTimeoutMs)*time.Millisecond, tr.ResponseHeaderTimeout)
 	assert.Equal(t, time.Duration(c.AwsHTTPExpectContinueTimeoutMs)*time.Millisecond, tr.ExpectContinueTimeout)
 	assert.Equal(t, time.Duration(c.AwsHTTPTLSHandshakeTimeoutMs)*time.Millisecond, tr.TLSHandshakeTimeout)
+}
+
+// aws_http_* をすべて未設定にした場合は、aws_profile の有無にかかわらず、各項目が AWS SDK の既定の
+// Transport の値になり、 Proxy が http.ProxyFromEnvironment と同一であることを確認する
+func TestNewAmazonTranscribeClientV2_UnsetHTTPOptionsUseDefaults(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+
+	for _, tc := range []struct {
+		name       string
+		withConfig func(t *testing.T, c *Config)
+	}{
+		{"aws_profile なし", func(t *testing.T, c *Config) {}},
+		{"aws_profile あり", func(t *testing.T, c *Config) {
+			credentialFilePath := filepath.Join(t.TempDir(), "credentials")
+			credentialFile := `[profile-a]
+aws_access_key_id = profile-a-access-key
+aws_secret_access_key = profile-a-secret-key
+`
+			require.NoError(t, os.WriteFile(credentialFilePath, []byte(credentialFile), 0o600))
+			c.AwsProfile = "profile-a"
+			c.AwsCredentialFile = credentialFilePath
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Config{AwsRegion: "ap-northeast-1"}
+			tc.withConfig(t, &c)
+
+			client, err := NewAmazonTranscribeClientV2(c)
+			require.NoError(t, err)
+
+			httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
+			require.True(t, ok)
+
+			tr := httpClient.GetTransport()
+			// 関数の値は == で比較できないため、関数ポインターで同一の関数かを確認する
+			assert.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(tr.Proxy).Pointer(), "Proxy は http.ProxyFromEnvironment と同一である")
+			assert.Equal(t, time.Duration(90)*time.Second, tr.IdleConnTimeout)
+			assert.Equal(t, 100, tr.MaxIdleConns)
+			assert.Equal(t, 10, tr.MaxIdleConnsPerHost)
+			assert.Equal(t, 2048, tr.MaxConnsPerHost)
+			assert.Equal(t, time.Second, tr.ExpectContinueTimeout)
+			assert.Equal(t, time.Duration(10)*time.Second, tr.TLSHandshakeTimeout)
+		})
+	}
 }
 
 // debug が無効の場合は、SDK のログを一切有効にしないことを確認する
