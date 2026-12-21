@@ -1,7 +1,7 @@
 # Amazon Transcribe の接続の応答待ちで ctx を終了しても Handle が戻らなくなる
 
 - Created: 2026-12-02
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-21
 - Branch: feature/fix-transcribe-body-pipe-blocks-handle
 - Polished: 2026-12-17
 
@@ -73,4 +73,20 @@ Amazon Transcribe への接続の応答待ちで、`ctx` を終了しても `Ama
 
 ## 解決方法
 
-未対応。
+- `amazon_transcribe_v2.go` に `closeInputStreamWriterMiddleware` を追加した (`Finalize` ミドルウェア)
+  - `smithyhttp.GetInputStreamWriter(ctx)` で `InitializeStreamWriter` が `ctx` に設定したパイプの書き手を取得し、`context.AfterFunc` で `ctx` の終了時に書き手を閉じる
+  - `next.HandleFinalize` が戻った時点で `ctx.Err() != nil` なら `writer.Close()` してから `stop()` を呼ぶ (`ctx` の終了と `stop` の競合で `AfterFunc` の `Close` が走らない場合があるため)。`ctx` が生きている成功時は書き手を閉じず `stop` だけを呼ぶ
+  - `in.Request` と `ctx` は変えず、署名・リトライ・エンドポイント解決などの既存のミドルウェアには影響しない
+- `addCloseInputStreamWriterMiddleware` を追加し、`NewAmazonTranscribeClientV2` の `loadOptions` に `config.WithAPIOptions` で追加した
+  - `stack.Finalize.Add(..., middleware.After)` で Finalize の並びの末尾 (`InitializeStreamWriter` の直後) に追加される
+- `amazon_transcribe_v2.go` の `Start` と SDK のミドルウェア、`HTTPClient` (`*http.Client`) は変更していない
+- `amazon_transcribe_v2_test.go` に次のテストを追加した
+  - `TestCloseInputStreamWriterMiddleware_HandleFinalize`: `in.Request` と `ctx` をそのまま `next` に渡すこと、`ctx` の終了まではパイプの読み取りが戻らないこと、`ctx` の終了で書き手が閉じられて読み取りが `io.EOF` で戻ることを確認する
+  - `TestCloseInputStreamWriterMiddleware_KeepsWriterOpenAfterNextReturns`: `next` が戻った後に `ctx` を終了しても書き手が閉じられず、書き手に書いたデータが読み手に届くことを確認する
+  - `TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware`: `NewAmazonTranscribeClientV2` が返すクライアントの `Options().APIOptions` を適用した `StartStreamTranscription` の `middleware.Stack` の `Finalize` の並びに `Signing` と `InitializeStreamWriter` が残り、追加したミドルウェア (`SuzuCloseInputStreamWriter`) が `InitializeStreamWriter` より後に実行されることを確認する
+- `handler_disconnect_test.go` に次のテストを追加した
+  - `TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` に、`handlerDone` を監視して切断の検出後に 10 秒以内にハンドラーが戻ることを確認する `select` を追加した (0064 で削除した確認を戻す)
+  - `TestAmazonTranscribeV2StartReturnsOnContextCancel`: `startSilentServerForTest` と `setAwsEnvForTest` で応答を返さない宛先に向け、`opus2ogg` で作った `io.ReadCloser` を `Start` に渡し、`ctx` を cancel すると 10 秒以内にエラーを返して戻ることを確認する (`aws_http_response_header_timeout_ms` が `0` と `60000` の 2 ケース)
+  - `TestAmazonTranscribeV2StartClosesInputStreamWriterOnHTTP2Cancel`: HTTPS (HTTP/2) の応答を返さない宛先 (`httptest` の TLS + `EnableHTTP2`) に接続し、`ctx` の終了で `StartStreamTranscription` が戻ることと、書き手が閉じられて `Write` が `io.ErrClosedPipe` を返すこと (つまり `writeRequestBody` の `body.Read` が戻ること) を確認する
+- `CHANGES.md` の `## develop` の `[FIX]` に、 Amazon Transcribe への接続の応答待ちで ctx を終了しても Handle が戻らないのを修正する旨を追加した
+- 確認したこと: `go vet .`、`staticcheck` の指摘なし、`go test -race` がすべて通る。`config.WithAPIOptions` の追加を外すと `TestCreateSpeechHandlerDetectsBodyReadErrorWhileConnecting` が 10 秒でタイムアウトして失敗する。入口で無条件に `writer.Close()` すると単体テストが失敗する。`next.HandleFinalize` に渡す `ctx` を変えると単体テストが失敗する
