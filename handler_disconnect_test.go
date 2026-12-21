@@ -3,16 +3,21 @@ package suzu
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -421,5 +426,144 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 				t.Fatal("ctx を終了しても Start が戻らなかった")
 			}
 		})
+	}
+}
+
+// startSilentHTTPSServerForTest は、 HTTPS (HTTP/2) で接続を受け付けるが、応答を返さない宛先を起動する
+// httptest.Server の TLS を有効にし、 EnableHTTP2 で ALPN の h2 を使えるようにする
+// サーバーの証明書を CA として SSL_CERT_FILE に書き出し、 AWS SDK の HTTP クライアントが証明書を検証できるようにする
+//
+// 返す channel には、ハンドラーに届いたリクエストのプロトコル (r.Proto) が 1 つだけ送られる
+func startSilentHTTPSServerForTest(t *testing.T) (string, <-chan string) {
+	t.Helper()
+
+	// ハンドラーに届いたリクエストのプロトコルをテストに知らせる
+	protoCh := make(chan string, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case protoCh <- r.Proto:
+		default:
+		}
+		// 応答を返さず、クライアントが接続を切るまで待つ
+		<-r.Context().Done()
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	// テスト用のサーバーの証明書を CA として SSL_CERT_FILE に設定する
+	// Go 1.27 では、 darwin でも SSL_CERT_FILE が設定されている場合、システムの証明書の代わりにそのファイルをルートとして使う
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatalf("証明書の書き出しに失敗した : %v", err)
+	}
+	t.Setenv("SSL_CERT_FILE", caFile)
+
+	return srv.URL, protoCh
+}
+
+// captureInputStreamWriterForTest は、 Finalize の並びの末尾で、 InitializeStreamWriter が設定した
+// イベントストリームの入力パイプの書き手を記録するテスト用のミドルウェア
+type captureInputStreamWriterForTest struct {
+	// entered は HandleFinalize に入って書き手を記録したときに閉じる
+	entered chan struct{}
+	// writer は ctx から取得したパイプの書き手
+	writer io.WriteCloser
+}
+
+// ID は smithy-go のミドルウェアの識別子を返す
+func (m *captureInputStreamWriterForTest) ID() string {
+	return "SuzuTestCaptureInputStreamWriter"
+}
+
+// HandleFinalize は ctx からパイプの書き手を取得して記録し、 next へそのまま渡す
+func (m *captureInputStreamWriterForTest) HandleFinalize(
+	ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler,
+) (middleware.FinalizeOutput, middleware.Metadata, error) {
+	// 並びの末尾で実行されるため、 InitializeStreamWriter が ctx に設定した書き手を取得できる
+	m.writer = smithyhttp.GetInputStreamWriter(ctx)
+	close(m.entered)
+	return next.HandleFinalize(ctx, in)
+}
+
+// TestAmazonTranscribeV2StartClosesInputStreamWriterOnHTTP2Cancel は、 HTTPS (HTTP/2) で応答を返さない宛先に
+// 接続している StartStreamTranscription の ctx を終了すると、イベントストリームの入力パイプの書き手が閉じられ、
+// writeRequestBody の body.Read が戻ることを確認する
+//
+// HTTP/1.1 の経路は TestAmazonTranscribeV2StartReturnsOnContextCancel で確認する
+// HTTP/2 の RoundTrip は writeLoopDone を待たずに ctx の終了で戻るため、書き手が閉じられることを直接確認する
+func TestAmazonTranscribeV2StartClosesInputStreamWriterOnHTTP2Cancel(t *testing.T) {
+	// HTTPS の無言サーバを立て、 AWS SDK の HTTP クライアントの接続先をそこに向ける
+	endpoint, protoCh := startSilentHTTPSServerForTest(t)
+	setAwsEnvForTest(t, endpoint)
+
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		AwsRegion:           "us-east-1",
+		DisableSilentPacket: true,
+	}
+	client, err := NewAmazonTranscribeClientV2(config)
+	if err != nil {
+		t.Fatalf("クライアントの生成に失敗した : %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// Finalize の並びの末尾にテスト用のミドルウェアを追加し、 InitializeStreamWriter が設定した書き手を取得する
+	capture := &captureInputStreamWriterForTest{entered: make(chan struct{})}
+	apiOption := func(stack *middleware.Stack) error {
+		return stack.Finalize.Add(capture, middleware.After)
+	}
+
+	at := NewAmazonTranscribeV2(config, "ja-JP", 48000, 1)
+	input := NewStartStreamTranscriptionInputV2(at)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.StartStreamTranscription(ctx, &input, transcribestreaming.WithAPIOptions(apiOption))
+		done <- err
+	}()
+
+	select {
+	case <-capture.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Finalize ミドルウェアが呼ばれなかった")
+	}
+
+	// HTTPS の宛先に HTTP/2 で接続できている
+	select {
+	case proto := <-protoCh:
+		assert.Equal(t, "HTTP/2.0", proto, "リクエストのプロトコル")
+	case <-time.After(10 * time.Second):
+		t.Fatal("サーバーにリクエストが届かなかった")
+	}
+
+	if capture.writer == nil {
+		t.Fatal("InitializeStreamWriter が設定したパイプの書き手を取得できなかった")
+	}
+
+	// ctx を終了すると、 StartStreamTranscription は 10 秒以内にエラーを返して戻る
+	cancel()
+	select {
+	case err := <-done:
+		assert.Error(t, err, "ctx の終了で StartStreamTranscription はエラーを返す")
+	case <-time.After(10 * time.Second):
+		t.Fatal("ctx を終了しても StartStreamTranscription が戻らなかった")
+	}
+
+	// 書き手が閉じられていれば、 writeRequestBody の body.Read は io.EOF で戻る
+	// 閉じられていない場合、 io.PipeWriter.Write は読み手に届くか、ブロックする
+	writeErr := make(chan error, 1)
+	go func() {
+		_, err := capture.writer.Write([]byte("after cancel"))
+		writeErr <- err
+	}()
+	select {
+	case err := <-writeErr:
+		assert.ErrorIs(t, err, io.ErrClosedPipe, "ctx を終了した後に書き手へ書き込むと io.ErrClosedPipe になる")
+	case <-time.After(10 * time.Second):
+		t.Fatal("書き手が閉じられなかった (Write が戻らなかった)")
 	}
 }
