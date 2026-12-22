@@ -22,6 +22,8 @@ import (
 func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+	// 環境の AWS_DEFAULTS_MODE で TLS ハンドシェイクのタイムアウトが上書きされないようにする
+	t.Setenv("AWS_DEFAULTS_MODE", "")
 
 	disableKeepAlives := true
 	idleConnTimeoutSec := 90
@@ -81,6 +83,8 @@ func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(
 func TestNewAmazonTranscribeClientV2_UnsetHTTPOptionsUseDefaults(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+	// 環境の AWS_DEFAULTS_MODE で TLS ハンドシェイクのタイムアウトが上書きされないようにする
+	t.Setenv("AWS_DEFAULTS_MODE", "")
 
 	for _, tc := range []struct {
 		name       string
@@ -128,6 +132,8 @@ aws_secret_access_key = profile-a-secret-key
 func TestNewAmazonTranscribeClientV2_ZeroHTTPOptionsAreApplied(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+	// 環境の AWS_DEFAULTS_MODE で TLS ハンドシェイクのタイムアウトが上書きされないようにする
+	t.Setenv("AWS_DEFAULTS_MODE", "")
 
 	zero := 0
 	disableKeepAlives := false
