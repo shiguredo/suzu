@@ -56,6 +56,9 @@ func (h *oggOutputHandleForTest) IsRetryTarget(any) bool { return false }
 // 接続し直しでは、 createSpeechHandler が同じ名前で Ogg ファイルを開き直す。ファイルを
 // 切り詰めずに末尾へ追記することで、1 回目の音声が残る。
 func TestCreateSpeechHandlerKeepsAudioOnReconnect(t *testing.T) {
+	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
+	setAwsEnvForTest(t, "")
+
 	oggDir := t.TempDir()
 	config := Config{
 		ListenAddr:          "127.0.0.1",
@@ -156,6 +159,9 @@ func (h *waitOrderHandleForTest) IsRetryTarget(any) bool { return false }
 // ファイルを閉じるのは release より前であってはならない。閉じるのが release より前だと、
 // 書き込みの goroutine がファイルに書いている最中にファイルが閉じられる。
 func TestCreateSpeechHandlerClosesFileAfterRelease(t *testing.T) {
+	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
+	setAwsEnvForTest(t, "")
+
 	h := &waitOrderHandleForTest{
 		releaseStarted: make(chan struct{}),
 		releaseGate:    make(chan struct{}),

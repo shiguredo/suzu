@@ -66,6 +66,9 @@ func readDumpFile(t *testing.T, filename string, d time.Duration) *io.PipeReader
 }
 
 func TestSpeechHandler(t *testing.T) {
+	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
+	setAwsEnvForTest(t, "")
+
 	config := Config{
 		Debug:                     true,
 		ListenAddr:                "127.0.0.1",

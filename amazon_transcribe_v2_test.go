@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -571,4 +572,15 @@ func TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware(t *tes
 	require.NotEqual(t, -1, mw, "追加したミドルウェアが Finalize の並びにない : %v", finalizeIDs)
 	assert.Less(t, signing, initStream, "Signing は InitializeStreamWriter より前にある : %v", finalizeIDs)
 	assert.Less(t, initStream, mw, "追加したミドルウェアは InitializeStreamWriter より後にある : %v", finalizeIDs)
+}
+
+// TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient は、 Config に共有するクライアントが
+// 設定されていない場合に、 Start がエラーを返すことを確認する
+// NewServer を経由せずに Config を直接組み立てた場合はクライアントが設定されない
+func TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient(t *testing.T) {
+	c := Config{}
+	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
+
+	_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
+	assert.Error(t, err, "クライアントが設定されていなければ Start はエラーを返す")
 }

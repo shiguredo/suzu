@@ -108,7 +108,9 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 		}
 	})
 
-	ctx := context.TODO()
+	// 起動時の処理のため、リクエストの ctx ではなく context.Background() を渡す
+	// context.TODO() でも動作は同じ
+	ctx := context.Background()
 
 	var clientLogMode aws.ClientLogMode
 	if c.Debug {
@@ -240,8 +242,6 @@ func (r audioSendEndReason) shouldCloseReader() bool {
 }
 
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
-	config := at.Config
-
 	audioData, err := receiveFirstAudioData(r)
 	if err != nil {
 		return nil, err
@@ -252,9 +252,11 @@ func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header
 		Str("connection_id", header.SoraConnectionID).
 		Msg("Starting Amazon Transcribe stream")
 
-	client, err := NewAmazonTranscribeClientV2(config)
-	if err != nil {
-		return nil, err
+	// クライアントは NewServer が起動時に 1 回だけ生成し、 Config に設定してすべてのストリームとリトライで共有する
+	// NewServer を経由しない場合 (Config を直接組み立てたテストなど) はここで作らない
+	client := at.Config.awsTranscribeClient
+	if client == nil {
+		return nil, errors.New("aws transcribe client is not configured")
 	}
 	input := NewStartStreamTranscriptionInputV2(at)
 

@@ -292,15 +292,19 @@ func startSilentServerForTest(t *testing.T) string {
 
 // setAwsEnvForTest は、AWS SDK がローカルの宛先へリクエストを送れるように環境変数を設定する
 // 認証情報はローカルの宛先に送るための仮の値である
+// endpoint が空の場合は、接続先を環境変数で指定しない
+// HOME も一時ディレクトリにして、開発者の ~/.aws に依存しないようにする
 func setAwsEnvForTest(t *testing.T, endpoint string) {
 	t.Helper()
 
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AWS_ENDPOINT_URL_TRANSCRIBE_STREAMING", endpoint)
 	t.Setenv("AWS_ACCESS_KEY_ID", "test-access-key-id")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret-access-key")
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_DEFAULTS_MODE", "")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 }
@@ -381,6 +385,13 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 				DisableSilentPacket:            true,
 				AwsHTTPResponseHeaderTimeoutMs: &headerTimeoutMs,
 			}
+			// 本番は NewServer が起動時に作るクライアントを共有する
+			// ここでは Start を直接呼ぶため、同じように作ったクライアントを設定する
+			client, err := NewAmazonTranscribeClientV2(config)
+			if err != nil {
+				t.Fatalf("クライアントの生成に失敗した : %v", err)
+			}
+			config.awsTranscribeClient = client
 			header := soraHeader{
 				SoraChannelID:    "test-channel-id",
 				SoraSessionID:    "test-session-id",

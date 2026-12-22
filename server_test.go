@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // serveForTest は server を 127.0.0.1 の空いているポートで待ち受け、そのベース URL を返す
@@ -492,6 +494,9 @@ func TestServer(t *testing.T) {
 // sora-session-id は Ogg ファイルの出力時のファイル名にだけ使われるため、Ogg ファイルの出力を有効にして確認する
 // あわせて /speech に NewServer で指定したサービスが割り当てられることも確認する
 func TestServerOggFileOutput(t *testing.T) {
+	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
+	setAwsEnvForTest(t, "")
+
 	config := Config{
 		ListenAddr: "127.0.0.1",
 		// Config をリテラルで作ると無音パケットの間隔が 0 になり、空のボディでも無音パケットを受信して外部サービスへの接続に進む場合がある
@@ -618,6 +623,9 @@ func TestServerOggFileOutputForServices(t *testing.T) {
 // sora-session-id にパスの区切り文字や ".." を含む値が指定された場合は、ogg_dir の外にファイルを作成しない
 // 修正前は ogg_dir の親ディレクトリに escaped-x.ogg が作成されていた
 func TestServerOggFileOutputWithInvalidFileName(t *testing.T) {
+	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
+	setAwsEnvForTest(t, "")
+
 	// ogg_dir の親ディレクトリにファイルが作成されないことを確認するため、t.TempDir() の下に ogg サブディレクトリを作る
 	baseDir := t.TempDir()
 	oggDir := filepath.Join(baseDir, "ogg")
@@ -742,6 +750,9 @@ func TestServerWithTrailingSlashRemovalAndOptionsResponseDisabled(t *testing.T) 
 //
 // ファイル名の検証は、ファイルを開くかどうかによらず createSpeechHandler が呼ぶ oggFilePath で行う
 func TestServerOggFileOutputDisabledWithInvalidFileName(t *testing.T) {
+	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
+	setAwsEnvForTest(t, "")
+
 	// ogg_dir は使わないが、存在しないディレクトリを指定しても検証で失敗することを確かめるため、
 	// 出力を無効にした状態でも ogg_dir を指定する
 	oggDir := t.TempDir()
@@ -795,4 +806,129 @@ func TestServerOggFileOutputDisabledWithInvalidFileName(t *testing.T) {
 		t.Fatalf("Ogg ファイルの出力先の読み込みに失敗した: %v", err)
 	}
 	assert.Empty(t, entries)
+}
+
+// TestNewServerCreatesAWSClientForAWSServices は、 aws と awsv2 のときだけ NewServer が
+// AWS のクライアントを 1 回作り、 Server が保持することを確認する
+func TestNewServerCreatesAWSClientForAWSServices(t *testing.T) {
+	for _, service := range []string{"aws", "awsv2"} {
+		t.Run(service, func(t *testing.T) {
+			setAwsEnvForTest(t, "")
+
+			config := Config{
+				ListenAddr: "127.0.0.1",
+				AwsRegion:  "us-east-1",
+			}
+			s, err := NewServer(&config, service)
+			require.NoError(t, err, "サーバーの生成に失敗した")
+
+			require.NotNil(t, s.config.awsTranscribeClient, "NewServer が保持する AWS のクライアント")
+			assert.Same(t, s.config.awsTranscribeClient, config.awsTranscribeClient, "NewServer に渡した Config に設定されたクライアント")
+		})
+	}
+}
+
+// TestNewServerDoesNotCreateAWSClientForOtherServices は、 gcp / test / dump のときは
+// NewServer が AWS のクライアントを作らないことを確認する
+func TestNewServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
+	for _, service := range []string{"gcp", "test", "dump"} {
+		t.Run(service, func(t *testing.T) {
+			setAwsEnvForTest(t, "")
+
+			config := Config{
+				ListenAddr: "127.0.0.1",
+				AwsRegion:  "us-east-1",
+			}
+			s, err := NewServer(&config, service)
+			require.NoError(t, err, "サーバーの生成に失敗した")
+
+			assert.Nil(t, s.config.awsTranscribeClient, "AWS のクライアント")
+		})
+	}
+}
+
+// TestNewServerAWSSpeechHandlerReceivesSharedClient は、 /speech の AWS ハンドラーに渡る Config の
+// クライアントが、 NewServer が保持するクライアントと同じものであることを確認する
+//
+// createSpeechHandler は getServiceHandler(serviceType, *s.config, ...) を呼ぶ。
+// このテストでは /speech と同じ経路でハンドラーを組み立て、ハンドラーに渡る Config を比較する。
+func TestNewServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
+	for _, service := range []string{"aws", "awsv2"} {
+		t.Run(service, func(t *testing.T) {
+			setAwsEnvForTest(t, "")
+
+			config := Config{
+				ListenAddr: "127.0.0.1",
+				AwsRegion:  "us-east-1",
+			}
+			s, err := NewServer(&config, service)
+			require.NoError(t, err, "サーバーの生成に失敗した")
+			require.NotNil(t, s.config.awsTranscribeClient)
+
+			serviceHandler, err := getServiceHandler(service, *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
+			require.NoError(t, err, "サービスハンドラーの取得に失敗した")
+
+			h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
+			require.True(t, ok, "AWS のサービスハンドラー")
+			assert.Same(t, s.config.awsTranscribeClient, h.Config.awsTranscribeClient, "ハンドラーに渡る Config のクライアント")
+		})
+	}
+}
+
+// TestNewServerAWSSharesHTTPTransportSettings は、 aws_http_* の接続の設定が、
+// NewServer が保持するクライアントの 1 つの Transport の設定として使われることを確認する
+//
+// 複数のストリームが同時に走っても、同じクライアント (同じ Transport) を使う。
+func TestNewServerAWSSharesHTTPTransportSettings(t *testing.T) {
+	setAwsEnvForTest(t, "")
+
+	maxConnsPerHost := 40
+	maxIdleConns := 20
+	maxIdleConnsPerHost := 5
+	config := Config{
+		ListenAddr:                 "127.0.0.1",
+		AwsRegion:                  "us-east-1",
+		AwsHTTPMaxConnsPerHost:     &maxConnsPerHost,
+		AwsHTTPMaxIdleConns:        &maxIdleConns,
+		AwsHTTPMaxIdleConnsPerHost: &maxIdleConnsPerHost,
+	}
+	s, err := NewServer(&config, "aws")
+	require.NoError(t, err, "サーバーの生成に失敗した")
+
+	// NewServer が作ったクライアントとハンドラーに渡るクライアントは同じで、その Transport は 1 つ
+	serviceHandler, err := getServiceHandler("aws", *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
+	require.NoError(t, err, "サービスハンドラーの取得に失敗した")
+	h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	client := h.Config.awsTranscribeClient
+	require.NotNil(t, client)
+
+	httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
+	require.True(t, ok, "HTTP クライアント")
+	tr := httpClient.GetTransport()
+	assert.Equal(t, 40, tr.MaxConnsPerHost, "MaxConnsPerHost")
+	assert.Equal(t, 20, tr.MaxIdleConns, "MaxIdleConns")
+	assert.Equal(t, 5, tr.MaxIdleConnsPerHost, "MaxIdleConnsPerHost")
+	assert.False(t, tr.DisableKeepAlives, "keep-alive")
+}
+
+// TestNewServerReturnsErrorWhenAWSClientCreationFails は、 AWS のクライアントの生成に失敗した場合に
+// NewServer がエラーを返し、サーバーを作らないことを確認する
+func TestNewServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
+	setAwsEnvForTest(t, "")
+
+	config := Config{
+		ListenAddr: "127.0.0.1",
+		AwsRegion:  "us-east-1",
+		AwsProfile: "nonexistent-profile",
+	}
+	s, err := NewServer(&config, "aws")
+	assert.Error(t, err, "AWS のクライアントの生成に失敗した場合はエラーを返す")
+	assert.Nil(t, s, "サーバーは作られない")
+	assert.Nil(t, config.awsTranscribeClient, "クライアントは設定されない")
+}
+
+// onResultFuncForTest は、テストで getServiceHandler に渡す、何もしない結果の送信関数
+func onResultFuncForTest(context.Context, io.WriteCloser, string, string, string, any) error {
+	return nil
 }

@@ -195,6 +195,11 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 		AwsRegion:           "us-east-1",
 		DisableSilentPacket: true,
 	}
+	// 本番は NewServer が起動時に作るクライアントを共有する
+	// ここでは Handle を直接呼ぶため、同じように作ったクライアントを設定する
+	client, err := NewAmazonTranscribeClientV2(config)
+	require.NoError(t, err, "クライアントの生成に失敗した")
+	config.awsTranscribeClient = client
 	header := soraHeader{
 		SoraChannelID:    "ogg-test",
 		SoraSessionID:    "RELEASEFAILURE0000000001",

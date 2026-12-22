@@ -11,6 +11,9 @@ import (
 )
 
 func TestHealthcheckHandler(t *testing.T) {
+	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
+	setAwsEnvForTest(t, "")
+
 	type request struct {
 		Proto      string
 		ProtoMajor int

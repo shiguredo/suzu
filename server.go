@@ -38,6 +38,17 @@ func NewServer(c *Config, service string) (*Server, error) {
 		return nil, err
 	}
 
+	// Amazon Transcribe のクライアントは起動時に 1 回だけ作り、すべてのストリームとリトライで共有する
+	// ストリームごとに作ると、 aws_http_* の接続数の上限やアイドル接続の再利用がプロセス全体に効かない
+	// aws と awsv2 のときだけ作り、 gcp / test / dump では作らない
+	if service == "aws" || service == "awsv2" {
+		client, err := NewAmazonTranscribeClientV2(*c)
+		if err != nil {
+			return nil, err
+		}
+		c.awsTranscribeClient = client
+	}
+
 	s := &Server{
 		config: c,
 	}

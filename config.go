@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	zlog "github.com/rs/zerolog/log"
 	"gopkg.in/ini.v1"
 )
@@ -148,6 +149,11 @@ type Config struct {
 	// 変換結果に含める項目の有無の指定
 	GcpResultIsFinal   bool `ini:"gcp_result_is_final"`
 	GcpResultStability bool `ini:"gcp_result_stability"`
+
+	// AWS SDK (Amazon Transcribe) のクライアント
+	// NewServer が起動時に 1 回だけ生成して設定し、すべてのストリームとリトライで共有する
+	// config.ini には対応する項目がないため、 ini のタグは付けない
+	awsTranscribeClient *transcribestreaming.Client
 }
 
 func NewConfig(configFilePath string) (*Config, error) {
