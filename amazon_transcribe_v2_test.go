@@ -122,8 +122,9 @@ aws_secret_access_key = profile-a-secret-key
 }
 
 // aws_http_* に 0 を指定した場合は、その値 (0) が Transport に設定されることを確認する
-// net/http の Transport では、 IdleConnTimeout, MaxIdleConns, MaxConnsPerHost, ExpectContinueTimeout,
-// TLSHandshakeTimeout の 0 が無制限 (タイムアウトなし) になる
+// net/http の Transport では、 IdleConnTimeout, ExpectContinueTimeout, TLSHandshakeTimeout, ResponseHeaderTimeout の
+// 0 がタイムアウトなし (無制限) になり、 MaxIdleConns, MaxConnsPerHost の 0 が接続数の上限なしになる
+// MaxIdleConnsPerHost の 0 は net/http の既定値 (2) として扱われる
 func TestNewAmazonTranscribeClientV2_ZeroHTTPOptionsAreApplied(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
