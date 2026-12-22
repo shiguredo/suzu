@@ -1,7 +1,7 @@
 # aws_profile を設定していない場合に AWS SDK の既定の HTTP クライアントの設定が失われる
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-22
 - Branch: feature/fix-aws-http-client-defaults-lost
 - Polished: 2026-12-17
 
@@ -44,3 +44,29 @@
 - `aws_http_*` をすべて未設定にした `Config` で `NewAmazonTranscribeClientV2` を呼んだとき、`GetTransport()` の `Proxy` が `http.ProxyFromEnvironment` と同一であり、未設定項目が AWS SDK の既定値 (IdleConnTimeout 90 秒、 MaxIdleConns 100、 MaxIdleConnsPerHost 10、 MaxConnsPerHost 2048、 ExpectContinueTimeout 1 秒、 TLSHandshakeTimeout 10 秒) になることを確認している。
 - `aws_http_*` に 0 / false を指定した場合は 0 / false が Transport に設定され、 1 項目だけ設定した場合はその項目だけが上書きされ他の項目は AWS SDK の既定値のままであることを確認している。
 - `CHANGES.md` の `## develop` の該当するエントリが `[CHANGE]` になり、実際の挙動と一致している。
+
+## 解決方法
+
+- `amazon_transcribe_v2.go` の `NewAmazonTranscribeClientV2` で、`awshttp.NewBuildableClient().WithTransportOptions` の option 関数の中で `aws_http_*` が `nil` でない項目だけを `*c.AwsHTTP...` として `http.Transport` に設定するようにした
+  - 既定の Transport (AWS SDK の `BuildableClient` の既定値) を基に、設定された項目だけを上書きする
+  - `Proxy` は既定の Transport の `http.ProxyFromEnvironment` のまま使う
+  - `config.WithHTTPClient` には `*awshttp.BuildableClient` を渡す (`*http.Client` を渡すと `transcribestreaming` の `resolveHTTPClient` が早期に戻り、既定モードの上書きの経路が変わるため)
+- `config.go` の `Config` の `aws_http_*` の 8 項目をポインタ型 (`*int` 7 項目と `*bool` 1 項目) に変更した
+  - `nil` は未設定として AWS SDK の既定値を残し、`0` / `false` を指定した場合はその値をそのまま Transport に設定する (net/http の Transport では `0` がタイムアウトなしや接続数の上限なしになる項目がある)
+  - `ShowConfig` のログを `Interface` で出力するようにした (未設定は `null`、値がある場合は数値 / 真偽値)
+- `config_example.ini` の `aws_http_*` の説明を「コメントアウトしてある設定値は、 AWS SDK の既定の Transport の値です」「未設定の項目には AWS SDK の既定値が使われます」に変更した。さらに 0 (真偽値は false) を指定した場合はその値が使われること、 `AWS_DEFAULTS_MODE` を指定している場合は TLS ハンドシェイクと接続のタイムアウトが AWS SDK の既定モードの値で上書きされることと、`aws_http_tls_handshake_timeout_ms` の値が使われないことを追記した
+  - コメントアウト値の `aws_http_max_idle_conns_per_host` を `0` → `10`、`aws_http_max_conns_per_host` を `0` → `2048` に修正した
+  - `aws_http_max_idle_conns_per_host` に `0` を指定した場合は net/http の既定値 (2) になることを追記した
+- `amazon_transcribe_v2_test.go` に次のテストを追加 / 書き換えした
+  - `TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode`: `*awshttp.BuildableClient` と `GetTransport()`、ポインタの値に合わせて書き換えた
+  - `TestNewAmazonTranscribeClientV2_UnsetHTTPOptionsUseDefaults`: `aws_http_*` をすべて未設定 (nil) にした場合に、`aws_profile` なし / ありの両方で `Proxy` が `http.ProxyFromEnvironment` と同一であり、未設定項目が AWS SDK の既定値になることを確認する
+  - `TestNewAmazonTranscribeClientV2_ZeroHTTPOptionsAreApplied`: すべての `aws_http_*` に 0 / false を指定すると 0 が Transport に設定されることを確認する
+  - `TestNewAmazonTranscribeClientV2_PartialHTTPOptionsOverrideOnlySetItem`: 1 項目だけを設定した場合に、その項目だけが上書きされ他の項目は AWS SDK の既定値のままであることを 8 項目 × `aws_profile` なし / ありで確認する
+  - 環境の `AWS_DEFAULTS_MODE` に依存しないように `t.Setenv("AWS_DEFAULTS_MODE", "")` を追加した
+- `config_test.go` に `TestNewConfig_AwsHTTPOptions` と `TestShowConfig_AwsHTTPOptions` を追加した
+  - `NewConfig` で `aws_http_*` に 0 / false や正の値 / true を指定した場合はその値がポインタに入り、未設定の場合は nil になることを確認する
+  - `ShowConfig` が設定した項目を値で出力し、未設定の項目を `null` で出力することを確認する
+- `handler_disconnect_test.go` の `TestAmazonTranscribeV2StartReturnsOnContextCancel` をポインタの `AwsHTTPResponseHeaderTimeoutMs` に合わせて更新した
+- `CHANGES.md` の `## develop` にあった `aws_profile` が設定されていない場合でも config.ini に設定した HTTPClient 関連の設定を反映する旨の `[FIX]` エントリを削除し、 CHANGE の位置に `[CHANGE]` エントリを追加した (変更前は 2026.2.5 を基準にし、`aws_profile` 未設定では既定値が変わらないこと、`aws_profile` 設定時は空の `http.Transport` から AWS SDK の既定値に変わること、変わった項目の一覧を記載)
+- issue の設計方針と完了条件をポインタ型の設計に合わせて更新した
+- 確認したこと: `gofmt -l`、`go vet .`、`staticcheck` の指摘なし、`go build ./cmd/...` が通る、`go test -race` がすべて通る。`AWS_DEFAULTS_MODE=standard` を指定した環境でもテストが通る
