@@ -76,7 +76,7 @@ func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(
 	assert.Equal(t, time.Duration(*c.AwsHTTPTLSHandshakeTimeoutMs)*time.Millisecond, tr.TLSHandshakeTimeout)
 }
 
-// aws_http_* をすべて未設定にした場合は、aws_profile の有無にかかわらず、各項目が AWS SDK の既定の
+// aws_http_* をすべて未設定にした場合は、 aws_profile の有無にかかわらず、各項目が AWS SDK の既定の
 // Transport の値になり、 Proxy が http.ProxyFromEnvironment と同一であることを確認する
 func TestNewAmazonTranscribeClientV2_UnsetHTTPOptionsUseDefaults(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
