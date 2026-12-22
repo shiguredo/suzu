@@ -75,7 +75,7 @@
       - aws_http_max_conns_per_host (無制限から 2048 に変更)
       - aws_http_expect_continue_timeout_ms (待ち時間なしから 1000 ミリ秒に変更)
       - aws_http_tls_handshake_timeout_ms (タイムアウトなしから 10000 ミリ秒に変更)
-  - aws_http_disable_keep_alives は true を指定した場合だけが効く
+  - aws_http_disable_keep_alives は false を指定した場合はその値が使われ、 AWS SDK の既定と同じく keep-alive は有効のままになる (true を指定した場合だけ keep-alive が無効になる)
   - AWS_DEFAULTS_MODE を指定した場合は、 AWS SDK が TLS ハンドシェイクと接続のタイムアウトを既定モードの値で上書きする
   - @Hexa
 - [ADD] パスの末尾のスラッシュの除去と、登録したパスへの OPTIONS への応答を、config.ini で無効にできるようにする
