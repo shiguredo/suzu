@@ -374,11 +374,12 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 			// 応答を返さない宛先に接続させ、接続の応答待ちで止める
 			setAwsEnvForTest(t, startSilentServerForTest(t))
 
+			headerTimeoutMs := tc.headerTimeoutMs
 			config := Config{
 				ListenAddr:                     "127.0.0.1",
 				AwsRegion:                      "us-east-1",
 				DisableSilentPacket:            true,
-				AwsHTTPResponseHeaderTimeoutMs: tc.headerTimeoutMs,
+				AwsHTTPResponseHeaderTimeoutMs: &headerTimeoutMs,
 			}
 			header := soraHeader{
 				SoraChannelID:    "test-channel-id",

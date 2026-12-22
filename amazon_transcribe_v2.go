@@ -73,17 +73,40 @@ func NewStartStreamTranscriptionInputV2(at *AmazonTranscribeV2) transcribestream
 }
 
 func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) {
-	tr := &http.Transport{
-		DisableKeepAlives:     c.AwsHTTPDisableKeepAlives,
-		IdleConnTimeout:       time.Duration(c.AwsHTTPIdleConnTimeoutSec) * time.Second,
-		MaxIdleConns:          c.AwsHTTPMaxIdleConns,
-		MaxIdleConnsPerHost:   c.AwsHTTPMaxIdleConnsPerHost,
-		MaxConnsPerHost:       c.AwsHTTPMaxConnsPerHost,
-		ResponseHeaderTimeout: time.Duration(c.AwsHTTPResponseHeaderTimeoutMs) * time.Millisecond,
-		ExpectContinueTimeout: time.Duration(c.AwsHTTPExpectContinueTimeoutMs) * time.Millisecond,
-		TLSHandshakeTimeout:   time.Duration(c.AwsHTTPTLSHandshakeTimeoutMs) * time.Millisecond,
-	}
-	httpClient := &http.Client{Transport: tr}
+	// AWS SDK の既定の Transport (awshttp.NewBuildableClient の GetTransport が返すもの) を基に、
+	// config で値が設定された項目だけを上書きする
+	// aws_http_* はポインタで持ち、 nil は未設定として AWS SDK の既定値を残す
+	// 0 (真偽値は false) を指定した場合は、その値をそのまま設定する
+	// (net/http の Transport では 0 が無制限になる項目があるため、 0 を未設定として扱わない)
+	// 既定の Transport は Proxy が http.ProxyFromEnvironment で、タイムアウトと接続数の既定値も持つ
+	// config.WithHTTPClient には *awshttp.BuildableClient を渡す
+	// *http.Client を渡すと、 transcribestreaming の resolveHTTPClient が既定モードの設定を上書きしなくなる
+	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		if c.AwsHTTPDisableKeepAlives != nil {
+			tr.DisableKeepAlives = *c.AwsHTTPDisableKeepAlives
+		}
+		if c.AwsHTTPIdleConnTimeoutSec != nil {
+			tr.IdleConnTimeout = time.Duration(*c.AwsHTTPIdleConnTimeoutSec) * time.Second
+		}
+		if c.AwsHTTPMaxIdleConns != nil {
+			tr.MaxIdleConns = *c.AwsHTTPMaxIdleConns
+		}
+		if c.AwsHTTPMaxIdleConnsPerHost != nil {
+			tr.MaxIdleConnsPerHost = *c.AwsHTTPMaxIdleConnsPerHost
+		}
+		if c.AwsHTTPMaxConnsPerHost != nil {
+			tr.MaxConnsPerHost = *c.AwsHTTPMaxConnsPerHost
+		}
+		if c.AwsHTTPResponseHeaderTimeoutMs != nil {
+			tr.ResponseHeaderTimeout = time.Duration(*c.AwsHTTPResponseHeaderTimeoutMs) * time.Millisecond
+		}
+		if c.AwsHTTPExpectContinueTimeoutMs != nil {
+			tr.ExpectContinueTimeout = time.Duration(*c.AwsHTTPExpectContinueTimeoutMs) * time.Millisecond
+		}
+		if c.AwsHTTPTLSHandshakeTimeoutMs != nil {
+			tr.TLSHandshakeTimeout = time.Duration(*c.AwsHTTPTLSHandshakeTimeoutMs) * time.Millisecond
+		}
+	})
 
 	ctx := context.TODO()
 

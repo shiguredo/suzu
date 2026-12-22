@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -20,18 +22,29 @@ import (
 func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+	// 環境の AWS_DEFAULTS_MODE で TLS ハンドシェイクのタイムアウトが上書きされないようにする
+	t.Setenv("AWS_DEFAULTS_MODE", "")
+
+	disableKeepAlives := true
+	idleConnTimeoutSec := 90
+	maxIdleConns := 100
+	maxIdleConnsPerHost := 10
+	maxConnsPerHost := 20
+	responseHeaderTimeoutMs := 1234
+	expectContinueTimeoutMs := 567
+	tlsHandshakeTimeoutMs := 8901
 
 	c := Config{
 		Debug:                          true,
 		AwsRegion:                      "ap-northeast-1",
-		AwsHTTPDisableKeepAlives:       true,
-		AwsHTTPIdleConnTimeoutSec:      90,
-		AwsHTTPMaxIdleConns:            100,
-		AwsHTTPMaxIdleConnsPerHost:     10,
-		AwsHTTPMaxConnsPerHost:         20,
-		AwsHTTPResponseHeaderTimeoutMs: 1234,
-		AwsHTTPExpectContinueTimeoutMs: 567,
-		AwsHTTPTLSHandshakeTimeoutMs:   8901,
+		AwsHTTPDisableKeepAlives:       &disableKeepAlives,
+		AwsHTTPIdleConnTimeoutSec:      &idleConnTimeoutSec,
+		AwsHTTPMaxIdleConns:            &maxIdleConns,
+		AwsHTTPMaxIdleConnsPerHost:     &maxIdleConnsPerHost,
+		AwsHTTPMaxConnsPerHost:         &maxConnsPerHost,
+		AwsHTTPResponseHeaderTimeoutMs: &responseHeaderTimeoutMs,
+		AwsHTTPExpectContinueTimeoutMs: &expectContinueTimeoutMs,
+		AwsHTTPTLSHandshakeTimeoutMs:   &tlsHandshakeTimeoutMs,
 	}
 
 	client, err := NewAmazonTranscribeClientV2(c)
@@ -51,19 +64,258 @@ func TestNewAmazonTranscribeClientV2_WithoutProfile_AppliesHTTPClientAndLogMode(
 	assert.False(t, opts.ClientLogMode.IsRequestWithBody())
 	assert.False(t, opts.ClientLogMode.IsResponseWithBody())
 
-	httpClient, ok := opts.HTTPClient.(*http.Client)
+	httpClient, ok := opts.HTTPClient.(*awshttp.BuildableClient)
 	require.True(t, ok)
 
-	tr, ok := httpClient.Transport.(*http.Transport)
+	tr := httpClient.GetTransport()
+	assert.Equal(t, *c.AwsHTTPDisableKeepAlives, tr.DisableKeepAlives)
+	assert.Equal(t, time.Duration(*c.AwsHTTPIdleConnTimeoutSec)*time.Second, tr.IdleConnTimeout)
+	assert.Equal(t, *c.AwsHTTPMaxIdleConns, tr.MaxIdleConns)
+	assert.Equal(t, *c.AwsHTTPMaxIdleConnsPerHost, tr.MaxIdleConnsPerHost)
+	assert.Equal(t, *c.AwsHTTPMaxConnsPerHost, tr.MaxConnsPerHost)
+	assert.Equal(t, time.Duration(*c.AwsHTTPResponseHeaderTimeoutMs)*time.Millisecond, tr.ResponseHeaderTimeout)
+	assert.Equal(t, time.Duration(*c.AwsHTTPExpectContinueTimeoutMs)*time.Millisecond, tr.ExpectContinueTimeout)
+	assert.Equal(t, time.Duration(*c.AwsHTTPTLSHandshakeTimeoutMs)*time.Millisecond, tr.TLSHandshakeTimeout)
+}
+
+// aws_http_* をすべて未設定にした場合は、 aws_profile の有無にかかわらず、各項目が AWS SDK の既定の
+// Transport の値になり、 Proxy が http.ProxyFromEnvironment と同一であることを確認する
+func TestNewAmazonTranscribeClientV2_UnsetHTTPOptionsUseDefaults(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+	// 環境の AWS_DEFAULTS_MODE で TLS ハンドシェイクのタイムアウトが上書きされないようにする
+	t.Setenv("AWS_DEFAULTS_MODE", "")
+
+	for _, tc := range []struct {
+		name       string
+		withConfig func(t *testing.T, c *Config)
+	}{
+		{"aws_profile なし", func(t *testing.T, c *Config) {}},
+		{"aws_profile あり", func(t *testing.T, c *Config) {
+			credentialFilePath := filepath.Join(t.TempDir(), "credentials")
+			credentialFile := `[profile-a]
+aws_access_key_id = profile-a-access-key
+aws_secret_access_key = profile-a-secret-key
+`
+			require.NoError(t, os.WriteFile(credentialFilePath, []byte(credentialFile), 0o600))
+			c.AwsProfile = "profile-a"
+			c.AwsCredentialFile = credentialFilePath
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Config{AwsRegion: "ap-northeast-1"}
+			tc.withConfig(t, &c)
+
+			client, err := NewAmazonTranscribeClientV2(c)
+			require.NoError(t, err)
+
+			httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
+			require.True(t, ok)
+
+			tr := httpClient.GetTransport()
+			// 関数の値は == で比較できないため、関数ポインターで同一の関数かを確認する
+			assert.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(tr.Proxy).Pointer(), "Proxy は http.ProxyFromEnvironment と同一である")
+			assert.Equal(t, time.Duration(90)*time.Second, tr.IdleConnTimeout)
+			assert.Equal(t, 100, tr.MaxIdleConns)
+			assert.Equal(t, 10, tr.MaxIdleConnsPerHost)
+			assert.Equal(t, 2048, tr.MaxConnsPerHost)
+			assert.Equal(t, time.Second, tr.ExpectContinueTimeout)
+			assert.Equal(t, time.Duration(10)*time.Second, tr.TLSHandshakeTimeout)
+		})
+	}
+}
+
+// aws_http_* に 0 を指定した場合は、その値 (0) が Transport に設定されることを確認する
+// net/http の Transport では、 IdleConnTimeout, ExpectContinueTimeout, TLSHandshakeTimeout, ResponseHeaderTimeout の
+// 0 がタイムアウトなし (無制限) になり、 MaxIdleConns, MaxConnsPerHost の 0 が接続数の上限なしになる
+// MaxIdleConnsPerHost の 0 は net/http の既定値 (2) として扱われる
+func TestNewAmazonTranscribeClientV2_ZeroHTTPOptionsAreApplied(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+	// 環境の AWS_DEFAULTS_MODE で TLS ハンドシェイクのタイムアウトが上書きされないようにする
+	t.Setenv("AWS_DEFAULTS_MODE", "")
+
+	zero := 0
+	disableKeepAlives := false
+	c := Config{
+		AwsRegion:                      "ap-northeast-1",
+		AwsHTTPDisableKeepAlives:       &disableKeepAlives,
+		AwsHTTPIdleConnTimeoutSec:      &zero,
+		AwsHTTPMaxIdleConns:            &zero,
+		AwsHTTPMaxIdleConnsPerHost:     &zero,
+		AwsHTTPMaxConnsPerHost:         &zero,
+		AwsHTTPResponseHeaderTimeoutMs: &zero,
+		AwsHTTPExpectContinueTimeoutMs: &zero,
+		AwsHTTPTLSHandshakeTimeoutMs:   &zero,
+	}
+
+	client, err := NewAmazonTranscribeClientV2(c)
+	require.NoError(t, err)
+
+	httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
 	require.True(t, ok)
-	assert.Equal(t, c.AwsHTTPDisableKeepAlives, tr.DisableKeepAlives)
-	assert.Equal(t, time.Duration(c.AwsHTTPIdleConnTimeoutSec)*time.Second, tr.IdleConnTimeout)
-	assert.Equal(t, c.AwsHTTPMaxIdleConns, tr.MaxIdleConns)
-	assert.Equal(t, c.AwsHTTPMaxIdleConnsPerHost, tr.MaxIdleConnsPerHost)
-	assert.Equal(t, c.AwsHTTPMaxConnsPerHost, tr.MaxConnsPerHost)
-	assert.Equal(t, time.Duration(c.AwsHTTPResponseHeaderTimeoutMs)*time.Millisecond, tr.ResponseHeaderTimeout)
-	assert.Equal(t, time.Duration(c.AwsHTTPExpectContinueTimeoutMs)*time.Millisecond, tr.ExpectContinueTimeout)
-	assert.Equal(t, time.Duration(c.AwsHTTPTLSHandshakeTimeoutMs)*time.Millisecond, tr.TLSHandshakeTimeout)
+
+	tr := httpClient.GetTransport()
+	assert.False(t, tr.DisableKeepAlives)
+	assert.Equal(t, time.Duration(0), tr.IdleConnTimeout, "IdleConnTimeout は 0 (無制限) になる")
+	assert.Equal(t, 0, tr.MaxIdleConns, "MaxIdleConns は 0 (無制限) になる")
+	assert.Equal(t, 0, tr.MaxIdleConnsPerHost)
+	assert.Equal(t, 0, tr.MaxConnsPerHost, "MaxConnsPerHost は 0 (無制限) になる")
+	assert.Equal(t, time.Duration(0), tr.ResponseHeaderTimeout)
+	assert.Equal(t, time.Duration(0), tr.ExpectContinueTimeout, "ExpectContinueTimeout は 0 (待ち時間なし) になる")
+	assert.Equal(t, time.Duration(0), tr.TLSHandshakeTimeout, "TLSHandshakeTimeout は 0 (タイムアウトなし) になる")
+}
+
+// awsHTTPTransportValuesForTest は、 aws_http_* に対応する http.Transport の項目の値をまとめたもの
+// 1 項目だけ設定した場合のテストで、設定した項目だけが変わり他の項目は既定値のままであることを比較するために使う
+type awsHTTPTransportValuesForTest struct {
+	disableKeepAlives     bool
+	idleConnTimeout       time.Duration
+	maxIdleConns          int
+	maxIdleConnsPerHost   int
+	maxConnsPerHost       int
+	responseHeaderTimeout time.Duration
+	expectContinueTimeout time.Duration
+	tlsHandshakeTimeout   time.Duration
+}
+
+// getAWSHTTPTransportValuesForTest は、 tr の値を awsHTTPTransportValuesForTest にして返す
+func getAWSHTTPTransportValuesForTest(tr *http.Transport) awsHTTPTransportValuesForTest {
+	return awsHTTPTransportValuesForTest{
+		disableKeepAlives:     tr.DisableKeepAlives,
+		idleConnTimeout:       tr.IdleConnTimeout,
+		maxIdleConns:          tr.MaxIdleConns,
+		maxIdleConnsPerHost:   tr.MaxIdleConnsPerHost,
+		maxConnsPerHost:       tr.MaxConnsPerHost,
+		responseHeaderTimeout: tr.ResponseHeaderTimeout,
+		expectContinueTimeout: tr.ExpectContinueTimeout,
+		tlsHandshakeTimeout:   tr.TLSHandshakeTimeout,
+	}
+}
+
+// awsHTTPTransportDefaultsForTest は、 AWS SDK の既定の Transport の aws_http_* に対応する項目の値
+func awsHTTPTransportDefaultsForTest() awsHTTPTransportValuesForTest {
+	return awsHTTPTransportValuesForTest{
+		idleConnTimeout:       90 * time.Second,
+		maxIdleConns:          100,
+		maxIdleConnsPerHost:   10,
+		maxConnsPerHost:       2048,
+		expectContinueTimeout: time.Second,
+		tlsHandshakeTimeout:   10 * time.Second,
+	}
+}
+
+// TestNewAmazonTranscribeClientV2_PartialHTTPOptionsOverrideOnlySetItem は、 aws_http_* のうち 1 項目だけを設定した場合に、
+// その項目だけが Transport に反映され、他の項目は AWS SDK の既定値のままであることを確認する
+// aws_profile の有無にかかわらず確認する
+func TestNewAmazonTranscribeClientV2_PartialHTTPOptionsOverrideOnlySetItem(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "dummy-access-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "dummy-secret-key")
+	// 環境の AWS_DEFAULTS_MODE で TLS ハンドシェイクのタイムアウトが上書きされないようにする
+	t.Setenv("AWS_DEFAULTS_MODE", "")
+
+	// 設定する値は、 AWS SDK の既定値と区別できるようにする
+	disableKeepAlives := true
+	idleConnTimeoutSec := 7
+	maxIdleConns := 7
+	maxIdleConnsPerHost := 7
+	maxConnsPerHost := 7
+	responseHeaderTimeoutMs := 7
+	expectContinueTimeoutMs := 7
+	tlsHandshakeTimeoutMs := 7
+
+	for _, withProfile := range []bool{false, true} {
+		name := "aws_profile なし"
+		if withProfile {
+			name = "aws_profile あり"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				set  func(c *Config)
+				// modify は、既定の期待値のうち、設定した項目だけを変更する
+				modify func(v *awsHTTPTransportValuesForTest)
+			}{
+				{
+					"aws_http_disable_keep_alives だけを true にした場合",
+					func(c *Config) { c.AwsHTTPDisableKeepAlives = &disableKeepAlives },
+					func(v *awsHTTPTransportValuesForTest) { v.disableKeepAlives = true },
+				},
+				{
+					"aws_http_idle_conn_timeout_sec だけを設定した場合",
+					func(c *Config) { c.AwsHTTPIdleConnTimeoutSec = &idleConnTimeoutSec },
+					func(v *awsHTTPTransportValuesForTest) {
+						v.idleConnTimeout = time.Duration(idleConnTimeoutSec) * time.Second
+					},
+				},
+				{
+					"aws_http_max_idle_conns だけを設定した場合",
+					func(c *Config) { c.AwsHTTPMaxIdleConns = &maxIdleConns },
+					func(v *awsHTTPTransportValuesForTest) { v.maxIdleConns = maxIdleConns },
+				},
+				{
+					"aws_http_max_idle_conns_per_host だけを設定した場合",
+					func(c *Config) { c.AwsHTTPMaxIdleConnsPerHost = &maxIdleConnsPerHost },
+					func(v *awsHTTPTransportValuesForTest) { v.maxIdleConnsPerHost = maxIdleConnsPerHost },
+				},
+				{
+					"aws_http_max_conns_per_host だけを設定した場合",
+					func(c *Config) { c.AwsHTTPMaxConnsPerHost = &maxConnsPerHost },
+					func(v *awsHTTPTransportValuesForTest) { v.maxConnsPerHost = maxConnsPerHost },
+				},
+				{
+					"aws_http_response_header_timeout_ms だけを設定した場合",
+					func(c *Config) { c.AwsHTTPResponseHeaderTimeoutMs = &responseHeaderTimeoutMs },
+					func(v *awsHTTPTransportValuesForTest) {
+						v.responseHeaderTimeout = time.Duration(responseHeaderTimeoutMs) * time.Millisecond
+					},
+				},
+				{
+					"aws_http_expect_continue_timeout_ms だけを設定した場合",
+					func(c *Config) { c.AwsHTTPExpectContinueTimeoutMs = &expectContinueTimeoutMs },
+					func(v *awsHTTPTransportValuesForTest) {
+						v.expectContinueTimeout = time.Duration(expectContinueTimeoutMs) * time.Millisecond
+					},
+				},
+				{
+					"aws_http_tls_handshake_timeout_ms だけを設定した場合",
+					func(c *Config) { c.AwsHTTPTLSHandshakeTimeoutMs = &tlsHandshakeTimeoutMs },
+					func(v *awsHTTPTransportValuesForTest) {
+						v.tlsHandshakeTimeout = time.Duration(tlsHandshakeTimeoutMs) * time.Millisecond
+					},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					c := Config{AwsRegion: "ap-northeast-1"}
+					if withProfile {
+						credentialFilePath := filepath.Join(t.TempDir(), "credentials")
+						credentialFile := `[profile-a]
+aws_access_key_id = profile-a-access-key
+aws_secret_access_key = profile-a-secret-key
+`
+						require.NoError(t, os.WriteFile(credentialFilePath, []byte(credentialFile), 0o600))
+						c.AwsProfile = "profile-a"
+						c.AwsCredentialFile = credentialFilePath
+					}
+					tc.set(&c)
+
+					client, err := NewAmazonTranscribeClientV2(c)
+					require.NoError(t, err)
+
+					httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
+					require.True(t, ok)
+
+					tr := httpClient.GetTransport()
+
+					// 設定した項目だけが変わり、他の項目は AWS SDK の既定値のままである
+					// http.Transport を 1 項目ずつ比較すると、設定していない他の項目の違いも検出できる
+					want := awsHTTPTransportDefaultsForTest()
+					tc.modify(&want)
+					assert.Equal(t, want, getAWSHTTPTransportValuesForTest(tr))
+				})
+			}
+		})
+	}
 }
 
 // debug が無効の場合は、SDK のログを一切有効にしないことを確認する
