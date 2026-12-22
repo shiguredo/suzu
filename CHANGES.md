@@ -64,15 +64,17 @@
   - GET /.ok の pretty クエリによる JSON の整形をやめる
   - @voluntas
 - [CHANGE] config.ini の aws_http_* を設定していない項目は AWS SDK の既定の HTTP クライアントの設定を使うようにする
-  - aws_profile の有無にかかわらず、 aws_http_* を設定していない項目は AWS SDK の既定値になり、プロキシの環境変数 (HTTPS_PROXY, NO_PROXY など) が反映される
+  - aws_http_* を設定していない項目には、 aws_profile の有無にかかわらず AWS SDK の既定値が使われ、プロキシの環境変数 (HTTPS_PROXY, NO_PROXY など) が反映される
+  - aws_profile を設定していない場合は、 2026.2.5 でも AWS SDK の既定の HTTP クライアントを使っていたため、未設定項目の既定値は変わらない
   - aws_http_* に 0 (真偽値は false) を指定した場合はその値が使われ、 0 で無制限にできる項目は無制限のままになる
-  - 未設定の場合に挙動が変わる項目は次の通り (括弧内は変更前から変更後)
-    - aws_http_idle_conn_timeout_sec (無制限から 90 秒に変更)
-    - aws_http_max_idle_conns (無制限から 100 に変更)
-    - aws_http_max_idle_conns_per_host (2 から 10 に変更)
-    - aws_http_max_conns_per_host (無制限から 2048 に変更)
-    - aws_http_expect_continue_timeout_ms (待ち時間なしから 1000 ミリ秒に変更)
-    - aws_http_tls_handshake_timeout_ms (タイムアウトなしから 10000 ミリ秒に変更)
+  - aws_profile を設定している場合は、従来の空の http.Transport に設定していた値が AWS SDK の既定値に変わる項目がある
+    - 未設定の場合に次の項目の値が変わる (括弧内は変更前から変更後)
+      - aws_http_idle_conn_timeout_sec (無制限から 90 秒に変更)
+      - aws_http_max_idle_conns (無制限から 100 に変更)
+      - aws_http_max_idle_conns_per_host (2 から 10 に変更)
+      - aws_http_max_conns_per_host (無制限から 2048 に変更)
+      - aws_http_expect_continue_timeout_ms (待ち時間なしから 1000 ミリ秒に変更)
+      - aws_http_tls_handshake_timeout_ms (タイムアウトなしから 10000 ミリ秒に変更)
   - aws_http_disable_keep_alives は true を指定した場合だけが効く
   - AWS_DEFAULTS_MODE を指定した場合は、 AWS SDK が TLS ハンドシェイクと接続のタイムアウトを既定モードの値で上書きする
   - @Hexa
