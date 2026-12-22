@@ -66,7 +66,7 @@
 - [CHANGE] config.ini の aws_http_* を設定していない項目は AWS SDK の既定の HTTP クライアントの設定を使うようにする
   - aws_http_* を設定していない項目には、 aws_profile の有無にかかわらず AWS SDK の既定値が使われ、プロキシの環境変数 (HTTPS_PROXY, NO_PROXY など) が反映される
   - aws_profile を設定していない場合は、 2026.2.5 でも AWS SDK の既定の HTTP クライアントを使っていたため、未設定項目の既定値は変わらない
-  - aws_http_* に 0 (真偽値は false) を指定した場合はその値が使われ、 0 で無制限にできる項目は無制限のままになる
+  - aws_http_* に 0 (真偽値は false) を指定した場合はその値が使われ、 0 を指定するとタイムアウトなし・接続数の上限なしになる項目がある
   - aws_profile を設定している場合は、従来の空の http.Transport に設定していた値が AWS SDK の既定値に変わる項目がある
     - 未設定の場合に次の項目の値が変わる (括弧内は変更前から変更後)
       - aws_http_idle_conn_timeout_sec (無制限から 90 秒に変更)
