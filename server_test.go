@@ -808,9 +808,9 @@ func TestServerOggFileOutputDisabledWithInvalidFileName(t *testing.T) {
 	assert.Empty(t, entries)
 }
 
-// TestNewServerCreatesAWSClientForAWSServices は、 aws と awsv2 のときだけ NewServer が
+// TestServerCreatesAWSClientForAWSServices は、 aws と awsv2 のときだけ NewServer が
 // AWS のクライアントを 1 回作り、 Server が保持することを確認する
-func TestNewServerCreatesAWSClientForAWSServices(t *testing.T) {
+func TestServerCreatesAWSClientForAWSServices(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
 			setAwsEnvForTest(t, "")
@@ -827,9 +827,9 @@ func TestNewServerCreatesAWSClientForAWSServices(t *testing.T) {
 	}
 }
 
-// TestNewServerDoesNotCreateAWSClientForOtherServices は、 gcp / test / dump のときは
+// TestServerDoesNotCreateAWSClientForOtherServices は、 gcp / test / dump のときは
 // NewServer が AWS のクライアントを作らないことを確認する
-func TestNewServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
+func TestServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
 	for _, service := range []string{"gcp", "test", "dump"} {
 		t.Run(service, func(t *testing.T) {
 			setAwsEnvForTest(t, "")
@@ -846,13 +846,13 @@ func TestNewServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
 	}
 }
 
-// TestNewServerAWSSpeechHandlerReceivesSharedClient は、 /speech の AWS ハンドラーに渡る
-// クライアントが、 NewServer が保持するクライアントと同じものであることを確認する
+// TestServerAWSSpeechHandlerReceivesSharedClient は、 AWS ハンドラーに渡るクライアントが、
+// NewServer が保持するクライアントと同じものであることを確認する
 //
 // createSpeechHandler は getServiceHandler(serviceType, *s.config, ...) でハンドラーを組み立て、
-// s.prepareHandler でクライアントを渡す。このテストでは /speech と同じ経路でハンドラーを組み立て、
-// ハンドラーに渡るクライアントを比較する。
-func TestNewServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
+// s.prepareHandler でクライアントを渡す。/speech と createSpeechHandler を経由するテストではないが、
+// createSpeechHandler と同じ順 (getServiceHandler → s.prepareHandler) で組み立てて比較する。
+func TestServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
 			setAwsEnvForTest(t, "")
@@ -876,48 +876,52 @@ func TestNewServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
 	}
 }
 
-// TestNewServerAWSSharesHTTPTransportSettings は、 NewServer が作ったクライアントの Transport に、
+// TestServerAWSSharesHTTPTransportSettings は、 NewServer が作ったクライアントの Transport に、
 // aws_http_* の接続の設定が使われることを確認する
 //
 // NewServer が保持するクライアントとハンドラーに渡るクライアントが同じであることは、
-// TestNewServerAWSSpeechHandlerReceivesSharedClient で確認する。
-func TestNewServerAWSSharesHTTPTransportSettings(t *testing.T) {
-	setAwsEnvForTest(t, "")
+// TestServerAWSSpeechHandlerReceivesSharedClient で確認する。
+func TestServerAWSSharesHTTPTransportSettings(t *testing.T) {
+	for _, service := range []string{"aws", "awsv2"} {
+		t.Run(service, func(t *testing.T) {
+			setAwsEnvForTest(t, "")
 
-	maxConnsPerHost := 40
-	maxIdleConns := 20
-	maxIdleConnsPerHost := 5
-	config := Config{
-		ListenAddr:                 "127.0.0.1",
-		AwsRegion:                  "us-east-1",
-		AwsHTTPMaxConnsPerHost:     &maxConnsPerHost,
-		AwsHTTPMaxIdleConns:        &maxIdleConns,
-		AwsHTTPMaxIdleConnsPerHost: &maxIdleConnsPerHost,
+			maxConnsPerHost := 40
+			maxIdleConns := 20
+			maxIdleConnsPerHost := 5
+			config := Config{
+				ListenAddr:                 "127.0.0.1",
+				AwsRegion:                  "us-east-1",
+				AwsHTTPMaxConnsPerHost:     &maxConnsPerHost,
+				AwsHTTPMaxIdleConns:        &maxIdleConns,
+				AwsHTTPMaxIdleConnsPerHost: &maxIdleConnsPerHost,
+			}
+			s, err := NewServer(&config, service)
+			require.NoError(t, err, "サーバーの生成に失敗した")
+
+			// NewServer が保持するクライアントの Transport の設定を確認する
+			serviceHandler, err := getServiceHandler(service, *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
+			require.NoError(t, err, "サービスハンドラーの取得に失敗した")
+			s.prepareHandler(serviceHandler)
+			h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
+			require.True(t, ok, "AWS のサービスハンドラー")
+			client := h.awsTranscribeClient
+			require.NotNil(t, client)
+
+			httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
+			require.True(t, ok, "HTTP クライアント")
+			tr := httpClient.GetTransport()
+			assert.Equal(t, 40, tr.MaxConnsPerHost, "MaxConnsPerHost は 40 になる")
+			assert.Equal(t, 20, tr.MaxIdleConns, "MaxIdleConns は 20 になる")
+			assert.Equal(t, 5, tr.MaxIdleConnsPerHost, "MaxIdleConnsPerHost は 5 になる")
+			assert.False(t, tr.DisableKeepAlives, "DisableKeepAlives は false (keep-alive 有効) になる")
+		})
 	}
-	s, err := NewServer(&config, "aws")
-	require.NoError(t, err, "サーバーの生成に失敗した")
-
-	// NewServer が保持するクライアントの Transport の設定を確認する
-	serviceHandler, err := getServiceHandler("aws", *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
-	require.NoError(t, err, "サービスハンドラーの取得に失敗した")
-	s.prepareHandler(serviceHandler)
-	h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
-	require.True(t, ok, "AWS のサービスハンドラー")
-	client := h.awsTranscribeClient
-	require.NotNil(t, client)
-
-	httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
-	require.True(t, ok, "HTTP クライアント")
-	tr := httpClient.GetTransport()
-	assert.Equal(t, 40, tr.MaxConnsPerHost, "MaxConnsPerHost")
-	assert.Equal(t, 20, tr.MaxIdleConns, "MaxIdleConns")
-	assert.Equal(t, 5, tr.MaxIdleConnsPerHost, "MaxIdleConnsPerHost")
-	assert.False(t, tr.DisableKeepAlives, "keep-alive")
 }
 
-// TestNewServerReturnsErrorWhenAWSClientCreationFails は、 AWS のクライアントの生成に失敗した場合に
+// TestServerReturnsErrorWhenAWSClientCreationFails は、 AWS のクライアントの生成に失敗した場合に
 // NewServer がエラーを返し、サーバーを作らないことを確認する
-func TestNewServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
+func TestServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
 	setAwsEnvForTest(t, "")
 
 	config := Config{
@@ -926,13 +930,13 @@ func TestNewServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
 		AwsProfile: "nonexistent-profile",
 	}
 	s, err := NewServer(&config, "aws")
-	assert.Error(t, err, "AWS のクライアントの生成に失敗した場合はエラーを返す")
+	assert.EqualError(t, err, "failed to get shared config profile, nonexistent-profile", "AWS のクライアントの生成に失敗した場合はエラーを返す")
 	assert.Nil(t, s, "サーバーは作られない")
 }
 
-// TestNewServerReturnsErrorWhenCACertLoadingFails は、 TLS のクライアント認証用の CA 証明書の
+// TestServerReturnsErrorWhenCACertLoadingFails は、 TLS のクライアント認証用の CA 証明書の
 // 読み込みに失敗した場合に、 NewServer がエラーを返し、サーバーを作らないことを確認する
-func TestNewServerReturnsErrorWhenCACertLoadingFails(t *testing.T) {
+func TestServerReturnsErrorWhenCACertLoadingFails(t *testing.T) {
 	setAwsEnvForTest(t, "")
 
 	config := Config{

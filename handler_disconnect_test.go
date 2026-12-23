@@ -292,7 +292,7 @@ func startSilentServerForTest(t *testing.T) string {
 
 // setAwsEnvForTest は、AWS SDK がローカルの宛先へリクエストを送れるように環境変数を設定する
 // 認証情報はローカルの宛先に送るための仮の値である
-// endpoint が空の場合は、接続先を環境変数で指定しない
+// endpoint が空の場合は、接続先の環境変数に空文字を設定する (AWS SDK は空文字を未設定として扱う)
 // HOME も一時ディレクトリにして、開発者の ~/.aws に依存しないようにする
 func setAwsEnvForTest(t *testing.T, endpoint string) {
 	t.Helper()
