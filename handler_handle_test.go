@@ -278,9 +278,7 @@ func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedCli
 // この経路には入らない。 Handle を直接呼ぶテスト向けの防御である。
 // Start は音声を読む前にエラーを返し、 Handle は opus2ogg の後始末（release）をしてからエラーを返す。
 func TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient(t *testing.T) {
-	config := Config{
-		DisableSilentPacket: true,
-	}
+	config := Config{}
 	header := soraHeader{
 		SoraChannelID:    "test-channel-id",
 		SoraSessionID:    "test-session-id",
