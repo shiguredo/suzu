@@ -33,7 +33,8 @@ type AmazonTranscribeV2 struct {
 	Config                            Config
 
 	// Amazon Transcribe のクライアント
-	// Server が保持するクライアントを引き継ぐ
+	// Server が保持するクライアントを AmazonTranscribeV2Handler.Handle が設定する
+	// パッケージ外からは設定できないため、 Start はパッケージ内の Handle から呼ばれる前提である
 	awsTranscribeClient *transcribestreaming.Client
 }
 
@@ -246,7 +247,7 @@ func (r audioSendEndReason) shouldCloseReader() bool {
 
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
 	// クライアントは Server が保持するものを引き継ぐ。
-	// NewServer を経由しない場合 (Config を直接組み立てたテストなど) はここで作らない
+	// NewServer を経由しない場合（テストで構造体の awsTranscribeClient を直接設定するなど）はここで作らない
 	// 音声の読み込みや開始ログの前に確認し、未設定なら I/O を行わずにエラーを返す
 	client := at.awsTranscribeClient
 	if client == nil {

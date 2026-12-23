@@ -3,6 +3,7 @@ package suzu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -239,4 +240,67 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 	require.NotEmpty(t, pages, "Ogg のページ")
 	last := pages[len(pages)-1]
 	assert.NotZero(t, last.HeaderType&pageHeaderTypeEndOfStream, "最後のページの EOS")
+}
+
+// TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient は、
+// AmazonTranscribeV2Handler.Handle が Server が保持する共有クライアントの
+// StartStreamTranscription を呼ぶことを確認する
+//
+// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに共有クライアントを使う。
+func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
+	setAwsEnvForTest(t, "")
+
+	probeErr := errors.New("probe")
+	calls := 0
+	client := sharedClientForProbeTest(&calls, probeErr)
+
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		DisableSilentPacket: true,
+		MaxRetry:            1,
+		RetryIntervalMs:     1,
+	}
+	header := soraHeader{
+		SoraChannelID:    "test-channel-id",
+		SoraSessionID:    "test-session-id",
+		SoraConnectionID: "test-connection-id",
+	}
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	h.awsTranscribeClient = client
+
+	opusCh := make(chan opus, 1)
+	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+	reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
+	assert.ErrorIs(t, err, probeErr, "Handle は共有クライアントのエラーを返す")
+	assert.Nil(t, reader, "Handle の reader")
+	assert.Nil(t, release, "Handle の release")
+	assert.Equal(t, 1, calls, "共有クライアントの StartStreamTranscription が 1 回呼ばれる")
+}
+
+// TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient は、
+// AmazonTranscribeV2Handler にクライアントが設定されていない場合に、 Handle が Start のエラーを返すことを確認する
+//
+// 本番の /speech は createSpeechHandler が prepareHandlerConfig でクライアントを設定してから Handle を呼ぶため、
+// この経路には入らない。 Handle を直接呼ぶテスト向けの防御である。
+// Start は音声を読む前にエラーを返し、 Handle は opus2ogg の後始末（release）をしてからエラーを返す。
+func TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient(t *testing.T) {
+	config := Config{
+		DisableSilentPacket: true,
+	}
+	header := soraHeader{
+		SoraChannelID:    "test-channel-id",
+		SoraSessionID:    "test-session-id",
+		SoraConnectionID: "test-connection-id",
+	}
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	require.Nil(t, h.awsTranscribeClient, "ハンドラーに設定されていないクライアント")
+
+	opusCh := make(chan opus, 1)
+	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+	reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
+	assert.EqualError(t, err, "aws transcribe client is not configured", "クライアントが未設定なら Handle は Start のエラーを返す")
+	assert.Nil(t, reader, "Handle の reader")
+	assert.Nil(t, release, "Handle の release")
 }

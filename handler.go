@@ -157,8 +157,8 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 				Send()
 			return newHTTPError(http.StatusInternalServerError)
 		}
-		// Server が保持するサービスのクライアントをハンドラーに渡す
-		s.prepareHandler(serviceHandler)
+		// AWS のハンドラーに Server が保持する Amazon Transcribe のクライアントを渡す
+		s.prepareHandlerConfig(serviceHandler)
 
 		// Ogg ファイルを保存するかどうかを決める前に、ファイル名を検証する
 		//

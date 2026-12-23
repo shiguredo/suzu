@@ -806,7 +806,7 @@ func TestServerOggFileOutputDisabledWithInvalidFileName(t *testing.T) {
 }
 
 // TestServerCreatesAWSClientForAWSServices は、 aws と awsv2 のときだけ NewServer が
-// AWS のクライアントを 1 回作り、 Server が保持することを確認する
+// AWS のクライアントを作り、 Server が保持することを確認する
 func TestServerCreatesAWSClientForAWSServices(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
@@ -840,13 +840,13 @@ func TestServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
 	}
 }
 
-// TestServerAWSSpeechHandlerReceivesSharedClient は、 AWS ハンドラーに渡るクライアントが、
+// TestServerAWSHandlerReceivesSharedClient は、 AWS ハンドラーに渡るクライアントが、
 // NewServer が保持するクライアントと同じものであることを確認する
 //
 // createSpeechHandler は getServiceHandler(serviceType, *s.config, ...) でハンドラーを組み立て、
-// s.prepareHandler でクライアントを渡す。/speech と createSpeechHandler を経由するテストではないが、
-// createSpeechHandler と同じ順 (getServiceHandler → s.prepareHandler) で組み立てて比較する。
-func TestServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
+// s.prepareHandlerConfig でクライアントを渡す。このテストは /speech と createSpeechHandler を経由せず、
+// createSpeechHandler と同じ順（getServiceHandler → s.prepareHandlerConfig）で組み立てて比較する。
+func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
 			setAwsEnvForTest(t, "")
@@ -861,7 +861,7 @@ func TestServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
 
 			serviceHandler, err := getServiceHandler(service, *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
 			require.NoError(t, err, "サービスハンドラーの取得に失敗した")
-			s.prepareHandler(serviceHandler)
+			s.prepareHandlerConfig(serviceHandler)
 
 			h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
 			require.True(t, ok, "AWS のサービスハンドラー")
@@ -874,7 +874,7 @@ func TestServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
 // aws_http_* の接続の設定が使われることを確認する
 //
 // NewServer が保持するクライアントとハンドラーに渡るクライアントが同じであることは、
-// TestServerAWSSpeechHandlerReceivesSharedClient で確認する。
+// TestServerAWSHandlerReceivesSharedClient で確認する。
 func TestServerAWSSharesHTTPTransportSettings(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
@@ -903,7 +903,7 @@ func TestServerAWSSharesHTTPTransportSettings(t *testing.T) {
 			assert.Equal(t, 40, tr.MaxConnsPerHost, "MaxConnsPerHost は 40 になる")
 			assert.Equal(t, 20, tr.MaxIdleConns, "MaxIdleConns は 20 になる")
 			assert.Equal(t, 5, tr.MaxIdleConnsPerHost, "MaxIdleConnsPerHost は 5 になる")
-			assert.False(t, tr.DisableKeepAlives, "DisableKeepAlives は false (keep-alive 有効) になる")
+			assert.False(t, tr.DisableKeepAlives, "DisableKeepAlives は false（keep-alive 有効）になる")
 		})
 	}
 }
@@ -939,7 +939,8 @@ func TestServerReturnsErrorWhenCACertLoadingFails(t *testing.T) {
 	assert.Nil(t, s, "サーバーは作られない")
 }
 
-// onResultFuncForTest は、テストで getServiceHandler に渡す、何もしない結果の送信関数
+// onResultFuncForTest は、テストで getServiceHandler や NewAmazonTranscribeV2Handler に渡す、
+// 何もしない結果の送信関数
 func onResultFuncForTest(context.Context, io.WriteCloser, string, string, string, any) error {
 	return nil
 }

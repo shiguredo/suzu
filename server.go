@@ -29,7 +29,7 @@ type Server struct {
 	// Prometheus のメトリクスを公開する Exporter
 	exporterServer *http.Server
 
-	// AWS SDK (Amazon Transcribe) のクライアント
+	// AWS SDK（Amazon Transcribe）のクライアント
 	// AWS SDK の型を使うフィールドは AWS 用のファイルで定義した awsTranscribeClientHolder に置き、ここに埋め込む
 	awsTranscribeClientHolder
 }
@@ -107,10 +107,10 @@ func NewServer(c *Config, service string) (*Server, error) {
 		Handler: newJSONErrorRouter(exporterMux),
 	}
 
-	// サービスごとに必要な準備 (Amazon Transcribe のクライアントの生成など) を行う
+	// aws / awsv2 のときは Amazon Transcribe のクライアントを作って Server が保持する
 	// ここまででエラーを返すことがなくなってから行い、失敗した場合でも Server に
 	// 使われないクライアントを残さない
-	if err := s.prepareService(service); err != nil {
+	if err := s.prepareServiceConfig(service); err != nil {
 		return nil, err
 	}
 

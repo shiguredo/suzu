@@ -576,9 +576,8 @@ func TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware(t *tes
 	assert.Less(t, initStream, mw, "追加したミドルウェアは InitializeStreamWriter より後にある : %v", finalizeIDs)
 }
 
-// TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient は、 Config に共有するクライアントが
+// TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient は、 AmazonTranscribeV2.awsTranscribeClient が
 // 設定されていない場合に、 Start が音声を読む前にエラーを返すことを確認する
-// NewServer を経由せずに Config を直接組み立てた場合はクライアントが設定されない
 func TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient(t *testing.T) {
 	c := Config{}
 	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
@@ -637,41 +636,5 @@ func TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient(t *t
 
 	_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
 	assert.ErrorIs(t, err, probeErr, "Start は共有クライアントのエラーを返す")
-	assert.Equal(t, 1, calls, "共有クライアントの StartStreamTranscription が 1 回呼ばれる")
-}
-
-// TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient は、
-// AmazonTranscribeV2Handler.Handle が Server が保持する共有クライアントの
-// StartStreamTranscription を呼ぶことを確認する
-//
-// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに共有クライアントを使う。
-func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
-	setAwsEnvForTest(t, "")
-
-	probeErr := errors.New("probe")
-	calls := 0
-	client := sharedClientForProbeTest(&calls, probeErr)
-
-	config := Config{
-		ListenAddr:          "127.0.0.1",
-		DisableSilentPacket: true,
-		MaxRetry:            1,
-		RetryIntervalMs:     1,
-	}
-	header := soraHeader{
-		SoraChannelID:    "test-channel-id",
-		SoraSessionID:    "test-session-id",
-		SoraConnectionID: "test-connection-id",
-	}
-	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
-	require.True(t, ok, "AWS のサービスハンドラー")
-	h.awsTranscribeClient = client
-
-	opusCh := make(chan opus, 1)
-	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
-	reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
-	assert.ErrorIs(t, err, probeErr, "Handle は共有クライアントのエラーを返す")
-	assert.Nil(t, reader, "Handle の reader")
-	assert.Nil(t, release, "Handle の release")
 	assert.Equal(t, 1, calls, "共有クライアントの StartStreamTranscription が 1 回呼ばれる")
 }
