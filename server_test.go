@@ -875,10 +875,11 @@ func TestNewServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
 	}
 }
 
-// TestNewServerAWSSharesHTTPTransportSettings は、 aws_http_* の接続の設定が、
-// NewServer が保持するクライアントの 1 つの Transport の設定として使われることを確認する
+// TestNewServerAWSSharesHTTPTransportSettings は、 NewServer が作ったクライアントの Transport に、
+// aws_http_* の接続の設定が使われることを確認する
 //
-// 複数のストリームが同時に走っても、同じクライアント (同じ Transport) を使う。
+// NewServer が保持するクライアントとハンドラーに渡るクライアントが同じであることは、
+// TestNewServerAWSSpeechHandlerReceivesSharedClient で確認する。
 func TestNewServerAWSSharesHTTPTransportSettings(t *testing.T) {
 	setAwsEnvForTest(t, "")
 
@@ -895,7 +896,7 @@ func TestNewServerAWSSharesHTTPTransportSettings(t *testing.T) {
 	s, err := NewServer(&config, "aws")
 	require.NoError(t, err, "サーバーの生成に失敗した")
 
-	// NewServer が作ったクライアントとハンドラーに渡るクライアントは同じで、その Transport は 1 つ
+	// NewServer が保持するクライアントの Transport の設定を確認する
 	serviceHandler, err := getServiceHandler("aws", *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
 	require.NoError(t, err, "サービスハンドラーの取得に失敗した")
 	h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
