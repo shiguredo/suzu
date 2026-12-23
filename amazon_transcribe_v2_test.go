@@ -620,7 +620,7 @@ func sharedClientForProbeTest(calls *int, err error) *transcribestreaming.Client
 }
 
 // TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient は、 Start が
-// Config に設定された共有クライアントの StartStreamTranscription を呼ぶことを確認する
+// Server が保持する共有クライアントの StartStreamTranscription を呼ぶことを確認する
 //
 // 共有クライアントにプローブを追加し、 Start が別のクライアントを作るようになると
 // プローブが呼ばれなくなる。
@@ -631,9 +631,9 @@ func TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient(t *t
 
 	c := Config{
 		DisableSilentPacket: true,
-		awsTranscribeClient: client,
 	}
 	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
+	at.awsTranscribeClient = client
 
 	_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
 	assert.ErrorIs(t, err, probeErr, "Start は共有クライアントのエラーを返す")
@@ -641,10 +641,10 @@ func TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient(t *t
 }
 
 // TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient は、
-// AmazonTranscribeV2Handler.Handle が Config に設定された共有クライアントの
+// AmazonTranscribeV2Handler.Handle が Server が保持する共有クライアントの
 // StartStreamTranscription を呼ぶことを確認する
 //
-// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに Config の共有クライアントを使う。
+// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに共有クライアントを使う。
 func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
 	setAwsEnvForTest(t, "")
 
@@ -657,14 +657,15 @@ func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedCli
 		DisableSilentPacket: true,
 		MaxRetry:            1,
 		RetryIntervalMs:     1,
-		awsTranscribeClient: client,
 	}
 	header := soraHeader{
 		SoraChannelID:    "test-channel-id",
 		SoraSessionID:    "test-session-id",
 		SoraConnectionID: "test-connection-id",
 	}
-	h := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest)
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	h.awsTranscribeClient = client
 
 	opusCh := make(chan opus, 1)
 	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}

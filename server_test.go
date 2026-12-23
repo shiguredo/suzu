@@ -822,8 +822,7 @@ func TestNewServerCreatesAWSClientForAWSServices(t *testing.T) {
 			s, err := NewServer(&config, service)
 			require.NoError(t, err, "サーバーの生成に失敗した")
 
-			require.NotNil(t, s.config.awsTranscribeClient, "NewServer が保持する AWS のクライアント")
-			assert.Same(t, s.config.awsTranscribeClient, config.awsTranscribeClient, "NewServer に渡した Config に設定されたクライアント")
+			assert.NotNil(t, s.awsTranscribeClient, "Server が保持する AWS のクライアント")
 		})
 	}
 }
@@ -842,16 +841,17 @@ func TestNewServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
 			s, err := NewServer(&config, service)
 			require.NoError(t, err, "サーバーの生成に失敗した")
 
-			assert.Nil(t, s.config.awsTranscribeClient, "AWS のクライアント")
+			assert.Nil(t, s.awsTranscribeClient, "Server が保持する AWS のクライアント")
 		})
 	}
 }
 
-// TestNewServerAWSSpeechHandlerReceivesSharedClient は、 /speech の AWS ハンドラーに渡る Config の
+// TestNewServerAWSSpeechHandlerReceivesSharedClient は、 /speech の AWS ハンドラーに渡る
 // クライアントが、 NewServer が保持するクライアントと同じものであることを確認する
 //
-// createSpeechHandler は getServiceHandler(serviceType, *s.config, ...) を呼ぶ。
-// このテストでは /speech と同じ経路でハンドラーを組み立て、ハンドラーに渡る Config を比較する。
+// createSpeechHandler は getServiceHandler(serviceType, *s.config, ...) でハンドラーを組み立て、
+// s.prepareHandler でクライアントを渡す。このテストでは /speech と同じ経路でハンドラーを組み立て、
+// ハンドラーに渡るクライアントを比較する。
 func TestNewServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
@@ -863,14 +863,15 @@ func TestNewServerAWSSpeechHandlerReceivesSharedClient(t *testing.T) {
 			}
 			s, err := NewServer(&config, service)
 			require.NoError(t, err, "サーバーの生成に失敗した")
-			require.NotNil(t, s.config.awsTranscribeClient)
+			require.NotNil(t, s.awsTranscribeClient)
 
 			serviceHandler, err := getServiceHandler(service, *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
 			require.NoError(t, err, "サービスハンドラーの取得に失敗した")
+			s.prepareHandler(serviceHandler)
 
 			h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
 			require.True(t, ok, "AWS のサービスハンドラー")
-			assert.Same(t, s.config.awsTranscribeClient, h.Config.awsTranscribeClient, "ハンドラーに渡る Config のクライアント")
+			assert.Same(t, s.awsTranscribeClient, h.awsTranscribeClient, "ハンドラーに渡るクライアント")
 		})
 	}
 }
@@ -899,9 +900,10 @@ func TestNewServerAWSSharesHTTPTransportSettings(t *testing.T) {
 	// NewServer が保持するクライアントの Transport の設定を確認する
 	serviceHandler, err := getServiceHandler("aws", *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
 	require.NoError(t, err, "サービスハンドラーの取得に失敗した")
+	s.prepareHandler(serviceHandler)
 	h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
 	require.True(t, ok, "AWS のサービスハンドラー")
-	client := h.Config.awsTranscribeClient
+	client := h.awsTranscribeClient
 	require.NotNil(t, client)
 
 	httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
@@ -926,14 +928,11 @@ func TestNewServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
 	s, err := NewServer(&config, "aws")
 	assert.Error(t, err, "AWS のクライアントの生成に失敗した場合はエラーを返す")
 	assert.Nil(t, s, "サーバーは作られない")
-	assert.Nil(t, config.awsTranscribeClient, "クライアントは設定されない")
 }
 
-// TestNewServerDoesNotSetAWSClientOnError は、 NewServer がエラーを返した場合に、
-// 呼び出し元の Config に AWS のクライアントを設定しないことを確認する
-//
-// クライアントを作った後で TLS のクライアント認証用の CA 証明書の読み込みに失敗するケースで確かめる。
-func TestNewServerDoesNotSetAWSClientOnError(t *testing.T) {
+// TestNewServerReturnsErrorWhenCACertLoadingFails は、 TLS のクライアント認証用の CA 証明書の
+// 読み込みに失敗した場合に、 NewServer がエラーを返し、サーバーを作らないことを確認する
+func TestNewServerReturnsErrorWhenCACertLoadingFails(t *testing.T) {
 	setAwsEnvForTest(t, "")
 
 	config := Config{
@@ -945,7 +944,6 @@ func TestNewServerDoesNotSetAWSClientOnError(t *testing.T) {
 	s, err := NewServer(&config, "aws")
 	assert.Error(t, err, "CA 証明書の読み込みに失敗した場合はエラーを返す")
 	assert.Nil(t, s, "サーバーは作られない")
-	assert.Nil(t, config.awsTranscribeClient, "エラーを返す場合は Config にクライアントを設定しない")
 }
 
 // onResultFuncForTest は、テストで getServiceHandler に渡す、何もしない結果の送信関数

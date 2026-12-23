@@ -391,13 +391,13 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 			if err != nil {
 				t.Fatalf("クライアントの生成に失敗した : %v", err)
 			}
-			config.awsTranscribeClient = client
 			header := soraHeader{
 				SoraChannelID:    "test-channel-id",
 				SoraSessionID:    "test-session-id",
 				SoraConnectionID: "test-connection-id",
 			}
 			at := NewAmazonTranscribeV2(config, "ja-JP", 48000, 1)
+			at.awsTranscribeClient = client
 
 			// opus2ogg で作った io.ReadCloser を Start に渡し、音声を 1 つ送らせる
 			body := newBlockingBodyForTest(1)

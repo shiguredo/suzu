@@ -31,6 +31,10 @@ type AmazonTranscribeV2 struct {
 	SessionID                         string
 	Debug                             bool
 	Config                            Config
+
+	// Amazon Transcribe のクライアント
+	// NewServer が起動時に 1 回だけ生成して Server が保持し、すべてのストリームとリトライで共有する
+	awsTranscribeClient *transcribestreaming.Client
 }
 
 func NewAmazonTranscribeV2(c Config, languageCode string, sampleRateHertz, audioChannelCount int64) *AmazonTranscribeV2 {
@@ -242,10 +246,10 @@ func (r audioSendEndReason) shouldCloseReader() bool {
 }
 
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
-	// クライアントは NewServer が起動時に 1 回だけ生成し、 Config に設定してすべてのストリームとリトライで共有する
+	// クライアントは NewServer が起動時に 1 回だけ生成して Server が保持し、すべてのストリームとリトライで共有する
 	// NewServer を経由しない場合 (Config を直接組み立てたテストなど) はここで作らない
 	// 音声の読み込みや開始ログの前に確認し、未設定なら I/O を行わずにエラーを返す
-	client := at.Config.awsTranscribeClient
+	client := at.awsTranscribeClient
 	if client == nil {
 		return nil, errors.New("aws transcribe client is not configured")
 	}

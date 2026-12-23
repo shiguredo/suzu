@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming/types"
 	zlog "github.com/rs/zerolog/log"
 )
@@ -22,22 +23,43 @@ func init() {
 	NewServiceHandlerFuncs.register("awsv2", NewAmazonTranscribeV2Handler)
 }
 
-// prepareServiceConfig は、 NewServer で行うサービスごとの Config の準備のうち AWS のものを担当し、
-// aws と awsv2 のときだけ Amazon Transcribe のクライアントを作って Config に設定する
+// awsTranscribeClientHolder は、 Server に埋め込んで Amazon Transcribe のクライアントを保持する
+//
+// server.go は AWS と GCP のどちらのサービスでも使うファイルであり、 AWS SDK の型を持たせたくないため、
+// AWS SDK の型を使うフィールドはこの AWS 用のファイルに定義し、 Server に埋め込む。
+type awsTranscribeClientHolder struct {
+	// Amazon Transcribe のクライアント
+	// NewServer が起動時に 1 回だけ生成し、すべてのストリームとリトライで共有する
+	awsTranscribeClient *transcribestreaming.Client
+}
+
+// prepareService は、 NewServer で行うサービスごとの準備のうち AWS のものを担当し、
+// aws と awsv2 のときだけ Amazon Transcribe のクライアントを作って Server が保持する
 //
 // Amazon Transcribe のクライアントは起動時に 1 回だけ作り、すべてのストリームとリトライで共有する。
 // ストリームごとに作ると、 aws_http_* の接続数の上限やアイドル接続の再利用がプロセス全体に効かない。
-// 生成に失敗した場合はエラーを返し、 Config には設定しない。
-func prepareServiceConfig(service string, c *Config) error {
+// 生成に失敗した場合はエラーを返し、クライアントは設定しない。
+func (s *Server) prepareService(service string) error {
 	if service != "aws" && service != "awsv2" {
 		return nil
 	}
-	client, err := NewAmazonTranscribeClientV2(*c)
+	client, err := NewAmazonTranscribeClientV2(*s.config)
 	if err != nil {
 		return err
 	}
-	c.awsTranscribeClient = client
+	s.awsTranscribeClient = client
 	return nil
+}
+
+// prepareHandler は、 Server が保持する Amazon Transcribe のクライアントを AWS のハンドラーに渡す
+//
+// AWS 以外のハンドラーはクライアントを使わないため、何もしない。
+func (s *Server) prepareHandler(serviceHandler serviceHandlerInterface) {
+	h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
+	if !ok {
+		return
+	}
+	h.awsTranscribeClient = s.awsTranscribeClient
 }
 
 type AmazonTranscribeV2Handler struct {
@@ -52,6 +74,10 @@ type AmazonTranscribeV2Handler struct {
 	mu           sync.Mutex
 
 	OnResultFunc func(context.Context, io.WriteCloser, string, string, string, any) error
+
+	// Amazon Transcribe のクライアント
+	// Server が保持するクライアントを prepareHandler で受け取る
+	awsTranscribeClient *transcribestreaming.Client
 }
 
 func NewAmazonTranscribeV2Handler(config Config, channelID, connectionID string, sampleRate uint32, channelCount uint16, languageCode string, onResultFunc any) serviceHandlerInterface {
@@ -147,6 +173,7 @@ func (h *AmazonTranscribeV2Handler) IsRetryTarget(args any) bool {
 // oggFile に書くのは opus2ogg であり、ここではファイルを閉じない。
 func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus, oggFile *os.File, header soraHeader) (*io.PipeReader, func(), error) {
 	at := NewAmazonTranscribeV2(h.Config, h.LanguageCode, int64(h.SampleRate), int64(h.ChannelCount))
+	at.awsTranscribeClient = h.awsTranscribeClient
 
 	packetReader, release, err := opus2ogg(ctx, opusCh, h.SampleRate, h.ChannelCount, oggFile, header)
 	if err != nil {

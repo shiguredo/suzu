@@ -199,14 +199,15 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 	// ここでは Handle を直接呼ぶため、同じように作ったクライアントを設定する
 	client, err := NewAmazonTranscribeClientV2(config)
 	require.NoError(t, err, "クライアントの生成に失敗した")
-	config.awsTranscribeClient = client
 	header := soraHeader{
 		SoraChannelID:    "ogg-test",
 		SoraSessionID:    "RELEASEFAILURE0000000001",
 		SoraConnectionID: "RELEASEFAILURE0000000001",
 	}
 	var onResultFunc func(context.Context, io.WriteCloser, string, string, string, any) error
-	h := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFunc)
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFunc).(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	h.awsTranscribeClient = client
 
 	oggDir := t.TempDir()
 	path, err := oggFilePath(oggDir, header)
