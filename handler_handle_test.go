@@ -248,18 +248,11 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 //
 // リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに共有クライアントを使う。
 func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
-	setAwsEnvForTest(t, "")
-
 	probeErr := errors.New("probe")
 	calls := 0
 	client := sharedClientForProbeTest(&calls, probeErr)
 
-	config := Config{
-		ListenAddr:          "127.0.0.1",
-		DisableSilentPacket: true,
-		MaxRetry:            1,
-		RetryIntervalMs:     1,
-	}
+	config := Config{}
 	header := soraHeader{
 		SoraChannelID:    "test-channel-id",
 		SoraSessionID:    "test-session-id",

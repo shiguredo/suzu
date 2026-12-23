@@ -594,7 +594,6 @@ type readCalledReaderForTest struct {
 	readCalled bool
 }
 
-// Read は Read が呼ばれたことを記録して io.EOF を返す
 func (r *readCalledReaderForTest) Read([]byte) (int, error) {
 	r.readCalled = true
 	return 0, io.EOF
@@ -628,9 +627,7 @@ func TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient(t *t
 	calls := 0
 	client := sharedClientForProbeTest(&calls, probeErr)
 
-	c := Config{
-		DisableSilentPacket: true,
-	}
+	c := Config{}
 	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
 	at.awsTranscribeClient = client
 

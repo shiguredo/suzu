@@ -926,11 +926,8 @@ func TestServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
 // TestServerReturnsErrorWhenCACertLoadingFails は、 TLS のクライアント認証用の CA 証明書の
 // 読み込みに失敗した場合に、 NewServer がエラーを返し、サーバーを作らないことを確認する
 func TestServerReturnsErrorWhenCACertLoadingFails(t *testing.T) {
-	setAwsEnvForTest(t, "")
-
 	config := Config{
 		ListenAddr: "127.0.0.1",
-		AwsRegion:  "us-east-1",
 		// 存在しないファイルを指定し、クライアント認証用の CA 証明書の読み込みを失敗させる
 		TLSVerifyCacertPath: filepath.Join(t.TempDir(), "no-such-ca.pem"),
 	}
