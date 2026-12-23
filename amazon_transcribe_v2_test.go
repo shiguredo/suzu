@@ -582,5 +582,5 @@ func TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient(t *testing.T) {
 	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
 
 	_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
-	assert.Error(t, err, "クライアントが設定されていなければ Start はエラーを返す")
+	assert.EqualError(t, err, "aws transcribe client is not configured", "クライアントが設定されていなければ Start はエラーを返す")
 }
