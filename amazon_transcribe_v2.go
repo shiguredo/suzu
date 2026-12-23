@@ -242,6 +242,14 @@ func (r audioSendEndReason) shouldCloseReader() bool {
 }
 
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
+	// クライアントは NewServer が起動時に 1 回だけ生成し、 Config に設定してすべてのストリームとリトライで共有する
+	// NewServer を経由しない場合 (Config を直接組み立てたテストなど) はここで作らない
+	// 音声の読み込みや開始ログの前に確認し、未設定なら I/O を行わずにエラーを返す
+	client := at.Config.awsTranscribeClient
+	if client == nil {
+		return nil, errors.New("aws transcribe client is not configured")
+	}
+
 	audioData, err := receiveFirstAudioData(r)
 	if err != nil {
 		return nil, err
@@ -252,12 +260,6 @@ func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header
 		Str("connection_id", header.SoraConnectionID).
 		Msg("Starting Amazon Transcribe stream")
 
-	// クライアントは NewServer が起動時に 1 回だけ生成し、 Config に設定してすべてのストリームとリトライで共有する
-	// NewServer を経由しない場合 (Config を直接組み立てたテストなど) はここで作らない
-	client := at.Config.awsTranscribeClient
-	if client == nil {
-		return nil, errors.New("aws transcribe client is not configured")
-	}
 	input := NewStartStreamTranscriptionInputV2(at)
 
 	resp, err := client.StartStreamTranscription(ctx, &input)
