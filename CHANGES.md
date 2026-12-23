@@ -143,7 +143,7 @@
   - 2026.2.5 はストリームごとにクライアントを作っていた。 aws_http_* は develop で追加された設定
   - aws_http_max_conns_per_host, aws_http_max_idle_conns, aws_http_max_idle_conns_per_host がプロセス全体に効くようになる
   - 設定の読み込み（LoadDefaultConfig）は起動時に 1 回だけ行う。存在しないプロファイルは起動時に失敗するが、キーがない場合やリージョンが空の場合は最初のストリームで失敗する
-  - 静的キーは起動時の LoadDefaultConfig で読み込み、起動後に認証情報ファイルを更新しても次のストリームでは反映されない
+  - 静的なキー（環境変数や認証情報ファイルで指定したもの）は起動時の LoadDefaultConfig で読み込み、起動後に環境変数や認証情報ファイルを更新しても次のストリームでは反映されない
   - @Hexa
 
 ### misc
