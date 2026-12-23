@@ -67,7 +67,6 @@ func readDumpFile(t *testing.T, filename string, d time.Duration) *io.PipeReader
 
 func TestSpeechHandler(t *testing.T) {
 	// このテストの後半で aws の NewServer を呼ぶため、 AWS の環境変数をテスト用の値にする
-	// (最初の NewServer は test のため AWS のクライアントを作らない)
 	setAwsEnvForTest(t, "")
 
 	config := Config{

@@ -494,7 +494,6 @@ func TestServer(t *testing.T) {
 // sora-session-id は Ogg ファイルの出力時のファイル名にだけ使われるため、Ogg ファイルの出力を有効にして確認する
 // あわせて /speech に NewServer で指定したサービスが割り当てられることも確認する
 func TestServerOggFileOutput(t *testing.T) {
-	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
 	setAwsEnvForTest(t, "")
 
 	config := Config{
@@ -623,7 +622,6 @@ func TestServerOggFileOutputForServices(t *testing.T) {
 // sora-session-id にパスの区切り文字や ".." を含む値が指定された場合は、ogg_dir の外にファイルを作成しない
 // 修正前は ogg_dir の親ディレクトリに escaped-x.ogg が作成されていた
 func TestServerOggFileOutputWithInvalidFileName(t *testing.T) {
-	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
 	setAwsEnvForTest(t, "")
 
 	// ogg_dir の親ディレクトリにファイルが作成されないことを確認するため、t.TempDir() の下に ogg サブディレクトリを作る
@@ -750,7 +748,6 @@ func TestServerWithTrailingSlashRemovalAndOptionsResponseDisabled(t *testing.T) 
 //
 // ファイル名の検証は、ファイルを開くかどうかによらず createSpeechHandler が呼ぶ oggFilePath で行う
 func TestServerOggFileOutputDisabledWithInvalidFileName(t *testing.T) {
-	// NewServer が AWS のクライアントを作るため、 AWS の環境変数をテスト用の値にする
 	setAwsEnvForTest(t, "")
 
 	// ogg_dir は使わないが、存在しないディレクトリを指定しても検証で失敗することを確かめるため、
@@ -832,11 +829,8 @@ func TestServerCreatesAWSClientForAWSServices(t *testing.T) {
 func TestServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
 	for _, service := range []string{"gcp", "test", "dump"} {
 		t.Run(service, func(t *testing.T) {
-			setAwsEnvForTest(t, "")
-
 			config := Config{
 				ListenAddr: "127.0.0.1",
-				AwsRegion:  "us-east-1",
 			}
 			s, err := NewServer(&config, service)
 			require.NoError(t, err, "サーバーの生成に失敗した")
@@ -900,12 +894,7 @@ func TestServerAWSSharesHTTPTransportSettings(t *testing.T) {
 			require.NoError(t, err, "サーバーの生成に失敗した")
 
 			// NewServer が保持するクライアントの Transport の設定を確認する
-			serviceHandler, err := getServiceHandler(service, *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
-			require.NoError(t, err, "サービスハンドラーの取得に失敗した")
-			s.prepareHandler(serviceHandler)
-			h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
-			require.True(t, ok, "AWS のサービスハンドラー")
-			client := h.awsTranscribeClient
+			client := s.awsTranscribeClient
 			require.NotNil(t, client)
 
 			httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)

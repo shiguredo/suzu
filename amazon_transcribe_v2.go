@@ -33,7 +33,7 @@ type AmazonTranscribeV2 struct {
 	Config                            Config
 
 	// Amazon Transcribe のクライアント
-	// NewServer が起動時に 1 回だけ生成して Server が保持し、すべてのストリームとリトライで共有する
+	// Server が保持するクライアントを引き継ぐ
 	awsTranscribeClient *transcribestreaming.Client
 }
 
@@ -113,7 +113,6 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 	})
 
 	// 起動時の処理のため、リクエストの ctx ではなく context.Background() を渡す
-	// context.TODO() でも動作は同じ
 	ctx := context.Background()
 
 	var clientLogMode aws.ClientLogMode
@@ -246,7 +245,7 @@ func (r audioSendEndReason) shouldCloseReader() bool {
 }
 
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
-	// クライアントは NewServer が起動時に 1 回だけ生成して Server が保持し、すべてのストリームとリトライで共有する
+	// クライアントは Server が保持するものを引き継ぐ。
 	// NewServer を経由しない場合 (Config を直接組み立てたテストなど) はここで作らない
 	// 音声の読み込みや開始ログの前に確認し、未設定なら I/O を行わずにエラーを返す
 	client := at.awsTranscribeClient
