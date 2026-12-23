@@ -2,6 +2,7 @@ package suzu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/smithy-go/middleware"
@@ -583,4 +585,78 @@ func TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient(t *testing.T) {
 
 	_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
 	assert.EqualError(t, err, "aws transcribe client is not configured", "クライアントが設定されていなければ Start はエラーを返す")
+}
+
+// sharedClientForProbeTest は、 StartStreamTranscription が呼ばれたことを記録するプローブを
+// APIOptions に追加したクライアントを返す
+//
+// プローブは、操作のミドルウェアのスタックを組み立てるときに呼ばれる。 Start や Handle が
+// 共有クライアントの StartStreamTranscription を呼ぶとプローブが呼ばれ、返したエラーで操作を止める。
+// 引数の err はプローブから返すエラーである。
+func sharedClientForProbeTest(calls *int, err error) *transcribestreaming.Client {
+	probe := func(stack *middleware.Stack) error {
+		*calls++
+		return err
+	}
+	cfg := aws.Config{
+		Region:     "us-east-1",
+		APIOptions: []func(*middleware.Stack) error{probe},
+	}
+	return transcribestreaming.NewFromConfig(cfg)
+}
+
+// TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient は、 Start が
+// Config に設定された共有クライアントの StartStreamTranscription を呼ぶことを確認する
+//
+// 共有クライアントにプローブを追加し、 Start が別のクライアントを作るようになると
+// プローブが呼ばれなくなる。
+func TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
+	probeErr := errors.New("probe")
+	calls := 0
+	client := sharedClientForProbeTest(&calls, probeErr)
+
+	c := Config{
+		DisableSilentPacket: true,
+		awsTranscribeClient: client,
+	}
+	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
+
+	_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
+	assert.ErrorIs(t, err, probeErr, "Start は共有クライアントのエラーを返す")
+	assert.Equal(t, 1, calls, "共有クライアントの StartStreamTranscription が 1 回呼ばれる")
+}
+
+// TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient は、
+// AmazonTranscribeV2Handler.Handle が Config に設定された共有クライアントの
+// StartStreamTranscription を呼ぶことを確認する
+//
+// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに Config の共有クライアントを使う。
+func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
+	setAwsEnvForTest(t, "")
+
+	probeErr := errors.New("probe")
+	calls := 0
+	client := sharedClientForProbeTest(&calls, probeErr)
+
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		DisableSilentPacket: true,
+		MaxRetry:            1,
+		RetryIntervalMs:     1,
+		awsTranscribeClient: client,
+	}
+	header := soraHeader{
+		SoraChannelID:    "test-channel-id",
+		SoraSessionID:    "test-session-id",
+		SoraConnectionID: "test-connection-id",
+	}
+	h := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest)
+
+	opusCh := make(chan opus, 1)
+	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+	reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
+	assert.ErrorIs(t, err, probeErr, "Handle は共有クライアントのエラーを返す")
+	assert.Nil(t, reader, "Handle の reader")
+	assert.Nil(t, release, "Handle の release")
+	assert.Equal(t, 1, calls, "共有クライアントの StartStreamTranscription が 1 回呼ばれる")
 }
