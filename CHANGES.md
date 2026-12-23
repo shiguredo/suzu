@@ -139,9 +139,10 @@
   - @Hexa
 - [FIX] Amazon Transcribe への接続の応答待ちで ctx を終了しても Handle が戻らないのを修正する
   - @Hexa
-- [FIX] Amazon Transcribe のクライアントをストリームごとに作るため aws_http_* の接続数の設定が効かないのを修正する
-  - クライアントを起動時に 1 回だけ作り、すべてのストリームとリトライで共有する
+- [FIX] Amazon Transcribe のクライアントをストリームごとに作らず、起動時に 1 回だけ作り共有するようにする
+  - 2026.2.5 はストリームごとにクライアントを作っていた。 aws_http_* は develop で追加された設定
   - aws_http_max_conns_per_host, aws_http_max_idle_conns, aws_http_max_idle_conns_per_host がプロセス全体に効くようになる
+  - 認証情報の読み込み (LoadDefaultConfig) は起動時に 1 回だけ行う。失敗は起動時に出て、静的な認証情報ファイルを更新しても次のストリームでは反映されない
   - @Hexa
 
 ### misc
