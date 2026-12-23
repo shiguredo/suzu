@@ -929,6 +929,25 @@ func TestNewServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
 	assert.Nil(t, config.awsTranscribeClient, "クライアントは設定されない")
 }
 
+// TestNewServerDoesNotSetAWSClientOnError は、 NewServer がエラーを返した場合に、
+// 呼び出し元の Config に AWS のクライアントを設定しないことを確認する
+//
+// クライアントを作った後で TLS のクライアント認証用の CA 証明書の読み込みに失敗するケースで確かめる。
+func TestNewServerDoesNotSetAWSClientOnError(t *testing.T) {
+	setAwsEnvForTest(t, "")
+
+	config := Config{
+		ListenAddr: "127.0.0.1",
+		AwsRegion:  "us-east-1",
+		// 存在しないファイルを指定し、クライアント認証用の CA 証明書の読み込みを失敗させる
+		TLSVerifyCacertPath: filepath.Join(t.TempDir(), "no-such-ca.pem"),
+	}
+	s, err := NewServer(&config, "aws")
+	assert.Error(t, err, "CA 証明書の読み込みに失敗した場合はエラーを返す")
+	assert.Nil(t, s, "サーバーは作られない")
+	assert.Nil(t, config.awsTranscribeClient, "エラーを返す場合は Config にクライアントを設定しない")
+}
+
 // onResultFuncForTest は、テストで getServiceHandler に渡す、何もしない結果の送信関数
 func onResultFuncForTest(context.Context, io.WriteCloser, string, string, string, any) error {
 	return nil

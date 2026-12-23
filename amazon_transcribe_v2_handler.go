@@ -22,6 +22,24 @@ func init() {
 	NewServiceHandlerFuncs.register("awsv2", NewAmazonTranscribeV2Handler)
 }
 
+// prepareServiceConfig は、 NewServer で行うサービスごとの Config の準備のうち AWS のものを担当し、
+// aws と awsv2 のときだけ Amazon Transcribe のクライアントを作って Config に設定する
+//
+// Amazon Transcribe のクライアントは起動時に 1 回だけ作り、すべてのストリームとリトライで共有する。
+// ストリームごとに作ると、 aws_http_* の接続数の上限やアイドル接続の再利用がプロセス全体に効かない。
+// 生成に失敗した場合はエラーを返し、 Config には設定しない。
+func prepareServiceConfig(service string, c *Config) error {
+	if service != "aws" && service != "awsv2" {
+		return nil
+	}
+	client, err := NewAmazonTranscribeClientV2(*c)
+	if err != nil {
+		return err
+	}
+	c.awsTranscribeClient = client
+	return nil
+}
+
 type AmazonTranscribeV2Handler struct {
 	Config Config
 

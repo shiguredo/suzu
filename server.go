@@ -38,17 +38,6 @@ func NewServer(c *Config, service string) (*Server, error) {
 		return nil, err
 	}
 
-	// Amazon Transcribe のクライアントは起動時に 1 回だけ作り、すべてのストリームとリトライで共有する
-	// ストリームごとに作ると、 aws_http_* の接続数の上限やアイドル接続の再利用がプロセス全体に効かない
-	// aws と awsv2 のときだけ作り、 gcp / test / dump では作らない
-	if service == "aws" || service == "awsv2" {
-		client, err := NewAmazonTranscribeClientV2(*c)
-		if err != nil {
-			return nil, err
-		}
-		c.awsTranscribeClient = client
-	}
-
 	s := &Server{
 		config: c,
 	}
@@ -112,6 +101,13 @@ func NewServer(c *Config, service string) (*Server, error) {
 		// Exporter もエラー応答の形式をメインサーバーとそろえるため、404 / 405 を JSON で返す
 		// アクセスログとメトリクスの計測は行わない
 		Handler: newJSONErrorRouter(exporterMux),
+	}
+
+	// サービスごとに必要な Config の準備 (Amazon Transcribe のクライアントの生成など) を行う
+	// ここまででエラーを返すことがなくなってから行い、失敗した場合でも呼び出し元の Config に
+	// 使われない設定を残さない
+	if err := prepareServiceConfig(service, c); err != nil {
+		return nil, err
 	}
 
 	zlog.Info().Str("service_type", service).Send()
