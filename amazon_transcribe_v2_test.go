@@ -618,9 +618,9 @@ func sharedClientForProbeTest(calls *int, err error) *transcribestreaming.Client
 }
 
 // TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient は、 Start が
-// Server が保持する共有クライアントの StartStreamTranscription を呼ぶことを確認する
+// 渡されたクライアントの StartStreamTranscription を呼ぶことを確認する
 //
-// 共有クライアントにプローブを追加し、 Start が別のクライアントを作るようになると
+// 渡したクライアントにプローブを追加し、 Start が別のクライアントを作るようになると
 // プローブが呼ばれなくなる。
 func TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
 	probeErr := errors.New("probe")

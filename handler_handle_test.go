@@ -243,10 +243,10 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 }
 
 // TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient は、
-// AmazonTranscribeV2Handler.Handle が Server が保持する共有クライアントの
-// StartStreamTranscription を呼ぶことを確認する
+// AmazonTranscribeV2Handler.Handle が渡されたクライアントの StartStreamTranscription を呼ぶことを確認する
 //
-// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに共有クライアントを使う。
+// このテストは Handle を 1 回だけ呼び、渡したクライアントが使われることを確認する。
+// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに同じクライアントを使う。
 func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
 	probeErr := errors.New("probe")
 	calls := 0
@@ -274,7 +274,7 @@ func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedCli
 // TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient は、
 // AmazonTranscribeV2Handler にクライアントが設定されていない場合に、 Handle が Start のエラーを返すことを確認する
 //
-// 本番の /speech は createSpeechHandler が prepareHandlerConfig でクライアントを設定してから Handle を呼ぶため、
+// 本番の /speech は createSpeechHandler が prepareTranscribeHandler でクライアントを設定してから Handle を呼ぶため、
 // この経路には入らない。 Handle を直接呼ぶテスト向けの防御である。
 // Start は音声を読む前にエラーを返し、 Handle は opus2ogg の後始末（release）をしてからエラーを返す。
 func TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient(t *testing.T) {

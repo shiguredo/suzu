@@ -107,10 +107,9 @@ func NewServer(c *Config, service string) (*Server, error) {
 		Handler: newJSONErrorRouter(exporterMux),
 	}
 
-	// aws / awsv2 のときは Amazon Transcribe のクライアントを作って Server が保持する
 	// ここまででエラーを返すことがなくなってから行い、失敗した場合でも Server に
 	// 使われないクライアントを残さない
-	if err := s.prepareServiceConfig(service); err != nil {
+	if err := s.prepareTranscribeClient(service); err != nil {
 		return nil, err
 	}
 

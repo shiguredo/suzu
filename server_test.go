@@ -844,8 +844,8 @@ func TestServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
 // NewServer が保持するクライアントと同じものであることを確認する
 //
 // createSpeechHandler は getServiceHandler(serviceType, *s.config, ...) でハンドラーを組み立て、
-// s.prepareHandlerConfig でクライアントを渡す。このテストは /speech と createSpeechHandler を経由せず、
-// createSpeechHandler と同じ順（getServiceHandler → s.prepareHandlerConfig）で組み立てて比較する。
+// s.prepareTranscribeHandler でクライアントを渡す。このテストは /speech と createSpeechHandler を経由せず、
+// createSpeechHandler と同じ順（getServiceHandler → s.prepareTranscribeHandler）で組み立てて比較する。
 func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
@@ -861,7 +861,7 @@ func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 
 			serviceHandler, err := getServiceHandler(service, *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
 			require.NoError(t, err, "サービスハンドラーの取得に失敗した")
-			s.prepareHandlerConfig(serviceHandler)
+			s.prepareTranscribeHandler(serviceHandler)
 
 			h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
 			require.True(t, ok, "AWS のサービスハンドラー")
@@ -870,12 +870,12 @@ func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 	}
 }
 
-// TestServerAWSSharesHTTPTransportSettings は、 NewServer が作ったクライアントの Transport に、
+// TestServerAWSTransportSettings は、 NewServer が作ったクライアントの Transport に、
 // aws_http_* の接続の設定が使われることを確認する
 //
 // NewServer が保持するクライアントとハンドラーに渡るクライアントが同じであることは、
 // TestServerAWSHandlerReceivesSharedClient で確認する。
-func TestServerAWSSharesHTTPTransportSettings(t *testing.T) {
+func TestServerAWSTransportSettings(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
 			setAwsEnvForTest(t, "")
@@ -911,16 +911,20 @@ func TestServerAWSSharesHTTPTransportSettings(t *testing.T) {
 // TestServerReturnsErrorWhenAWSClientCreationFails は、 AWS のクライアントの生成に失敗した場合に
 // NewServer がエラーを返し、サーバーを作らないことを確認する
 func TestServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
-	setAwsEnvForTest(t, "")
+	for _, service := range []string{"aws", "awsv2"} {
+		t.Run(service, func(t *testing.T) {
+			setAwsEnvForTest(t, "")
 
-	config := Config{
-		ListenAddr: "127.0.0.1",
-		AwsRegion:  "us-east-1",
-		AwsProfile: "nonexistent-profile",
+			config := Config{
+				ListenAddr: "127.0.0.1",
+				AwsRegion:  "us-east-1",
+				AwsProfile: "nonexistent-profile",
+			}
+			s, err := NewServer(&config, service)
+			assert.EqualError(t, err, "failed to get shared config profile, nonexistent-profile", "AWS のクライアントの生成に失敗した場合はエラーを返す")
+			assert.Nil(t, s, "サーバーは作られない")
+		})
 	}
-	s, err := NewServer(&config, "aws")
-	assert.EqualError(t, err, "failed to get shared config profile, nonexistent-profile", "AWS のクライアントの生成に失敗した場合はエラーを返す")
-	assert.Nil(t, s, "サーバーは作られない")
 }
 
 // TestServerReturnsErrorWhenCACertLoadingFails は、 TLS のクライアント認証用の CA 証明書の

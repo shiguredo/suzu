@@ -33,8 +33,8 @@ type AmazonTranscribeV2 struct {
 	Config                            Config
 
 	// Amazon Transcribe のクライアント
-	// Server が保持するクライアントを AmazonTranscribeV2Handler.Handle が設定する
-	// パッケージ外からは設定できないため、 Start はパッケージ内の Handle から呼ばれる前提である
+	// AmazonTranscribeV2Handler.Handle は Server が保持するクライアントを設定する
+	// テストでは構造体の awsTranscribeClient に直接設定する
 	awsTranscribeClient *transcribestreaming.Client
 }
 

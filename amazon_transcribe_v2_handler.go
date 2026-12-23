@@ -29,18 +29,18 @@ func init() {
 // AWS SDK の型を使うフィールドはこの AWS 用のファイルに定義し、 Server に埋め込む。
 type awsTranscribeClientHolder struct {
 	// Amazon Transcribe のクライアント
-	// NewServer が生成する（prepareServiceConfig を参照）
+	// NewServer が生成する（prepareTranscribeClient を参照）
 	awsTranscribeClient *transcribestreaming.Client
 }
 
-// prepareServiceConfig は、 NewServer が aws と awsv2 のときだけ Amazon Transcribe のクライアントを作り、
+// prepareTranscribeClient は、 NewServer が aws と awsv2 のときだけ Amazon Transcribe のクライアントを作り、
 // Server が保持するように設定する
 //
 // Amazon Transcribe のクライアントは起動時に 1 回だけ作り、すべてのストリームとリトライで共有する。
 // ストリームごとに作ると、 aws_http_* の接続数の上限やアイドル接続の再利用がプロセス全体に効かない。
 // 生成に失敗した場合はエラーを返し、クライアントは設定しない。
 // AWS 以外のサービスでは何もしない。
-func (s *Server) prepareServiceConfig(service string) error {
+func (s *Server) prepareTranscribeClient(service string) error {
 	if service != "aws" && service != "awsv2" {
 		return nil
 	}
@@ -52,10 +52,10 @@ func (s *Server) prepareServiceConfig(service string) error {
 	return nil
 }
 
-// prepareHandlerConfig は、 AWS のハンドラーに Server が保持する Amazon Transcribe のクライアントを渡す
+// prepareTranscribeHandler は、 AWS のハンドラーに Server が保持する Amazon Transcribe のクライアントを渡す
 //
 // AWS 以外のハンドラーはクライアントを使わないため、何もしない。
-func (s *Server) prepareHandlerConfig(serviceHandler serviceHandlerInterface) {
+func (s *Server) prepareTranscribeHandler(serviceHandler serviceHandlerInterface) {
 	h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
 	if !ok {
 		return
@@ -77,7 +77,7 @@ type AmazonTranscribeV2Handler struct {
 	OnResultFunc func(context.Context, io.WriteCloser, string, string, string, any) error
 
 	// Amazon Transcribe のクライアント
-	// Server が保持するクライアントを prepareHandlerConfig で受け取る
+	// Server が保持するクライアントを prepareTranscribeHandler で受け取る
 	awsTranscribeClient *transcribestreaming.Client
 }
 
