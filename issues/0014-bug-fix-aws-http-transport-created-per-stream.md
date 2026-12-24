@@ -1,7 +1,7 @@
 # Amazon Transcribe のクライアントをストリームごとに作るため aws_http_* の接続数の設定が効かない
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-24
 - Branch: feature/fix-aws-http-transport-created-per-stream
 - Polished: 2026-11-24
 
@@ -44,3 +44,32 @@
 - `NewServer` が保持するクライアントと、 AWS ハンドラーに渡るクライアントが同じであることを確認するテストがある。
 - `aws` と `awsv2` の両方で、クライアントが作られることと Transport の設定が反映されることを確認するテストがある。
 - AWS のクライアントの生成に失敗した場合に `NewServer` がエラーを返し、 CA 証明書の読み込みに失敗した場合もエラーを返すことを確認するテストがある。
+
+## 解決方法
+
+- `Server` に AWS 用のファイル `amazon_transcribe_v2_handler.go` で定義した `awsTranscribeClientHolder` を埋め込み、 `Server` が Amazon Transcribe のクライアントを保持するようにした
+  - `server.go` は AWS と GCP の両方で使うため、 AWS SDK の型は埋め込みのホルダーに置いた
+- `server.go` の `NewServer` の最後（エラーを返す処理が終わった後）で `s.prepareTranscribeClient(service)` を呼び、 `aws` と `awsv2` のときだけ `NewAmazonTranscribeClientV2` でクライアントを作るようにした
+  - 生成に失敗した場合は `NewServer` がエラーを返す。 `gcp` / `test` / `dump` では作らない
+- `handler.go` の `createSpeechHandler` が `getServiceHandler` の後で `s.prepareTranscribeHandler(serviceHandler)` を呼び、 `Server` が保持するクライアントを `AmazonTranscribeV2Handler` に渡すようにした
+  - `AmazonTranscribeV2Handler.Handle` は `NewAmazonTranscribeV2` で組み立てた `AmazonTranscribeV2` にハンドラーの `awsTranscribeClient` を設定し、 `AmazonTranscribeV2.Start` はそのクライアントを使う
+- `AmazonTranscribeV2.Start` から `NewAmazonTranscribeClientV2` の呼び出しを削除した
+  - クライアントが nil の場合は、音声の読み込みと開始ログの前に I/O を行わずにエラーを返す
+- `NewAmazonTranscribeClientV2` の `config.LoadDefaultConfig` に渡す ctx を `context.TODO()` から `context.Background()` に変更した
+- `server_test.go` に次のテストを追加した
+  - `TestServerCreatesAWSClientForAWSServices`: `aws` / `awsv2` でクライアントが作られ、 `Server` が保持する
+  - `TestServerDoesNotCreateAWSClientForOtherServices`: `gcp` / `test` / `dump` では作らない
+  - `TestServerAWSHandlerReceivesSharedClient`: `Server` が保持するクライアントと AWS ハンドラーに渡るクライアントが同じポインタである
+  - `TestServerSpeechRouteUsesServerTranscribeClient`: `/speech` 経由で `createSpeechHandler` が組み立てた AWS ハンドラーが `Server` のクライアントを使う
+  - `TestServerAWSTransportSettings`: `aws_http_*` の接続の設定が `aws` / `awsv2` のクライアントの Transport に反映される
+  - `TestServerAWSReusesIdleConnectionAcrossStreams`: keep-alive が有効な場合にアイドル接続が次のストリームで再利用され、無効な場合は再利用されない
+  - `TestServerReturnsErrorWhenAWSClientCreationFails`: 存在しないプロファイルで `NewServer` がエラーを返し、サーバーを作らない（ `aws` / `awsv2` ）
+  - `TestServerReturnsErrorWhenCACertLoadingFails`: CA 証明書の読み込みに失敗した場合に `NewServer` がエラーを返す
+  - `TestServerEmptyRegionFailsAtFirstStream` と `TestServerNoCredentialsFailsAtFirstStream`: 空リージョンや認証情報なしでは `NewServer` は成功し、最初のストリームで失敗する
+- `amazon_transcribe_v2_test.go` に `TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient` と `TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient` を追加し、 `handler_handle_test.go` に `TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient` と `TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient` を追加した
+  - プローブを `APIOptions` に追加したクライアントを渡し、 `Start` と `Handle` がそのクライアントの `StartStreamTranscription` を呼ぶことを確認する。 `Handle` は同じハンドラーで 2 回呼び、リトライでも同じクライアントを使うことを確認する
+- `CHANGES.md` の `## develop` の `[FIX]` にエントリを追加した
+  - 2026.2.5 との差分（クライアントを起動時に 1 回だけ作り共有すること、 `aws_http_max_conns_per_host` などの設定がプロセス全体に効くようになること）
+  - 設定の読み込み（ `LoadDefaultConfig` ）は起動時に 1 回だけ行い、存在しないプロファイルは起動時に失敗すること、リージョンが空の場合や静的キーも後続の認証情報源もない場合は最初のストリームで失敗すること
+  - 静的なキー（環境変数や認証情報ファイルで指定したもの）は起動時の `LoadDefaultConfig` で読み込み、起動後に更新しても次のストリームでは反映されないこと
+- 確認したこと: `gofmt -l`、 `go vet .`、 `staticcheck` の指摘なし、 `go test -race` がすべて通る
