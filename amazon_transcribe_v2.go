@@ -247,7 +247,6 @@ func (r audioSendEndReason) shouldCloseReader() bool {
 
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
 	// クライアントは Server が保持するものを引き継ぐ。
-	// NewServer を経由しない場合（テストで構造体の awsTranscribeClient を直接設定するなど）はここで作らない
 	// 音声の読み込みや開始ログの前に確認し、未設定なら I/O を行わずにエラーを返す
 	client := at.awsTranscribeClient
 	if client == nil {

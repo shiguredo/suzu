@@ -604,7 +604,6 @@ func (r *readCalledReaderForTest) Read([]byte) (int, error) {
 //
 // プローブは、操作のミドルウェアのスタックを組み立てるときに呼ばれる。 Start や Handle が
 // 共有クライアントの StartStreamTranscription を呼ぶとプローブが呼ばれ、返したエラーで操作を止める。
-// 引数の err はプローブから返すエラーである。
 func sharedClientForProbeTest(calls *int, err error) *transcribestreaming.Client {
 	probe := func(stack *middleware.Stack) error {
 		*calls++

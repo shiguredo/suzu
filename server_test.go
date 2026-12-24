@@ -872,9 +872,6 @@ func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 
 // TestServerAWSTransportSettings は、 NewServer が作ったクライアントの Transport に、
 // aws_http_* の接続の設定が使われることを確認する
-//
-// NewServer が保持するクライアントとハンドラーに渡るクライアントが同じであることは、
-// TestServerAWSHandlerReceivesSharedClient で確認する。
 func TestServerAWSTransportSettings(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {

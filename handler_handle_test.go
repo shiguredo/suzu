@@ -205,8 +205,7 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 		SoraSessionID:    "RELEASEFAILURE0000000001",
 		SoraConnectionID: "RELEASEFAILURE0000000001",
 	}
-	var onResultFunc func(context.Context, io.WriteCloser, string, string, string, any) error
-	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFunc).(*AmazonTranscribeV2Handler)
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
 	require.True(t, ok, "AWS のサービスハンドラー")
 	h.awsTranscribeClient = client
 
@@ -246,7 +245,6 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 // AmazonTranscribeV2Handler.Handle が渡されたクライアントの StartStreamTranscription を呼ぶことを確認する
 //
 // このテストは Handle を 1 回だけ呼び、渡したクライアントが使われることを確認する。
-// リトライでは同じハンドラーの Handle が繰り返し呼ばれ、そのたびに同じクライアントを使う。
 func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
 	probeErr := errors.New("probe")
 	calls := 0
