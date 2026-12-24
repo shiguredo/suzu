@@ -576,6 +576,16 @@ func TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware(t *tes
 	assert.Less(t, initStream, mw, "追加したミドルウェアは InitializeStreamWriter より後にある : %v", finalizeIDs)
 }
 
+// readCalledReaderForTest は、 Read が呼ばれたかどうかを記録するテスト用の io.Reader
+type readCalledReaderForTest struct {
+	readCalled bool
+}
+
+func (r *readCalledReaderForTest) Read([]byte) (int, error) {
+	r.readCalled = true
+	return 0, io.EOF
+}
+
 // TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient は、 AmazonTranscribeV2.awsTranscribeClient が
 // 設定されていない場合に、 Start が音声を読む前にエラーを返すことを確認する
 func TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient(t *testing.T) {
@@ -587,16 +597,6 @@ func TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient(t *testing.T) {
 	_, err := at.Start(t.Context(), io.NopCloser(r), soraHeader{})
 	assert.EqualError(t, err, "aws transcribe client is not configured", "クライアントが設定されていなければ Start はエラーを返す")
 	assert.False(t, r.readCalled, "クライアントが未設定なら音声を読まない")
-}
-
-// readCalledReaderForTest は、 Read が呼ばれたかどうかを記録するテスト用の io.Reader
-type readCalledReaderForTest struct {
-	readCalled bool
-}
-
-func (r *readCalledReaderForTest) Read([]byte) (int, error) {
-	r.readCalled = true
-	return 0, io.EOF
 }
 
 // sharedClientForProbeTest は、 StartStreamTranscription が呼ばれたことを記録するプローブを

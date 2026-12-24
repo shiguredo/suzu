@@ -29,13 +29,14 @@ type Server struct {
 	// Prometheus のメトリクスを公開する Exporter
 	exporterServer *http.Server
 
-	// AWS SDK（Amazon Transcribe）のクライアント
+	// AWS SDK（ Amazon Transcribe ）のクライアント
 	// AWS SDK の型を使うフィールドは AWS 用のファイルで定義した awsTranscribeClientHolder に置き、ここに埋め込む
 	awsTranscribeClientHolder
 }
 
 // NewServer はメインサーバーと Exporter を組み立てる
 // /speech には service で指定したサービスのハンドラーを登録する
+// service が aws または awsv2 のときは Amazon Transcribe のクライアントも作って保持する
 func NewServer(c *Config, service string) (*Server, error) {
 	_, err := netip.ParseAddr(c.ListenAddr)
 	if err != nil {

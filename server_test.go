@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -845,7 +847,8 @@ func TestServerDoesNotCreateAWSClientForOtherServices(t *testing.T) {
 //
 // createSpeechHandler は getServiceHandler(serviceType, *s.config, ...) でハンドラーを組み立て、
 // s.prepareTranscribeHandler でクライアントを渡す。このテストは /speech と createSpeechHandler を経由せず、
-// createSpeechHandler と同じ順（getServiceHandler → s.prepareTranscribeHandler）で組み立てて比較する。
+// createSpeechHandler と同じ順（ getServiceHandler → s.prepareTranscribeHandler ）で組み立てて比較する。
+// /speech 経由で同じクライアントが使われることは TestServerSpeechRouteUsesServerTranscribeClient で確認する。
 func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 	for _, service := range []string{"aws", "awsv2"} {
 		t.Run(service, func(t *testing.T) {
@@ -857,7 +860,7 @@ func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 			}
 			s, err := NewServer(&config, service)
 			require.NoError(t, err, "サーバーの生成に失敗した")
-			require.NotNil(t, s.awsTranscribeClient)
+			require.NotNil(t, s.awsTranscribeClient, "Server が保持する AWS のクライアント")
 
 			serviceHandler, err := getServiceHandler(service, *s.config, "channel-id", "connection-id", 48000, 1, "ja-JP", onResultFuncForTest)
 			require.NoError(t, err, "サービスハンドラーの取得に失敗した")
@@ -866,6 +869,46 @@ func TestServerAWSHandlerReceivesSharedClient(t *testing.T) {
 			h, ok := serviceHandler.(*AmazonTranscribeV2Handler)
 			require.True(t, ok, "AWS のサービスハンドラー")
 			assert.Same(t, s.awsTranscribeClient, h.awsTranscribeClient, "ハンドラーに渡るクライアント")
+		})
+	}
+}
+
+// TestServerSpeechRouteUsesServerTranscribeClient は、 /speech のリクエストで
+// createSpeechHandler が組み立てた AWS ハンドラーが、 Server が保持するクライアントを使って
+// StartStreamTranscription を呼ぶことを確認する
+//
+// Server が保持するクライアントをプローブ付きのものに置き換え、 /speech と同じ経路
+// (handleRoute と newMainHandler と createSpeechHandler) にリクエストを流す。
+// 配線 (getServiceHandler の後の prepareTranscribeHandler) が抜けると、
+// Start はクライアント未設定のエラーで止まり、プローブが呼ばれなくなる。
+func TestServerSpeechRouteUsesServerTranscribeClient(t *testing.T) {
+	for _, service := range []string{"aws", "awsv2"} {
+		t.Run(service, func(t *testing.T) {
+			setAwsEnvForTest(t, "")
+
+			probeErr := errors.New("probe")
+			calls := 0
+			client := sharedClientForProbeTest(&calls, probeErr)
+
+			config := Config{
+				ListenAddr:          "127.0.0.1",
+				AwsRegion:           "us-east-1",
+				DisableSilentPacket: true,
+			}
+			s, err := NewServer(&config, service)
+			require.NoError(t, err, "サーバーの生成に失敗した")
+			// NewServer が作ったクライアントをプローブ付きのものに置き換える
+			s.awsTranscribeClient = client
+
+			mux := http.NewServeMux()
+			handleRoute(mux, http.MethodPost, "/speech", s.createSpeechHandler(service, nil), false)
+			handler := newMainHandler(mux, true)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, newSpeechRequest(bytes.NewReader([]byte{0xFC, 0xFF, 0x01})))
+
+			assert.Equal(t, 1, calls, "Server が保持するクライアントの StartStreamTranscription が 1 回呼ばれる")
+			assert.Equal(t, http.StatusInternalServerError, recorder.Code, "Start が失敗したリクエストのステータスコード")
 		})
 	}
 }
@@ -892,7 +935,7 @@ func TestServerAWSTransportSettings(t *testing.T) {
 
 			// NewServer が保持するクライアントの Transport の設定を確認する
 			client := s.awsTranscribeClient
-			require.NotNil(t, client)
+			require.NotNil(t, client, "Server が保持する AWS のクライアント")
 
 			httpClient, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
 			require.True(t, ok, "HTTP クライアント")
@@ -900,7 +943,7 @@ func TestServerAWSTransportSettings(t *testing.T) {
 			assert.Equal(t, 40, tr.MaxConnsPerHost, "MaxConnsPerHost は 40 になる")
 			assert.Equal(t, 20, tr.MaxIdleConns, "MaxIdleConns は 20 になる")
 			assert.Equal(t, 5, tr.MaxIdleConnsPerHost, "MaxIdleConnsPerHost は 5 になる")
-			assert.False(t, tr.DisableKeepAlives, "DisableKeepAlives は false（keep-alive 有効）になる")
+			assert.False(t, tr.DisableKeepAlives, "DisableKeepAlives は false（ keep-alive 有効 ）になる")
 		})
 	}
 }
@@ -927,6 +970,8 @@ func TestServerReturnsErrorWhenAWSClientCreationFails(t *testing.T) {
 // TestServerReturnsErrorWhenCACertLoadingFails は、 TLS のクライアント認証用の CA 証明書の
 // 読み込みに失敗した場合に、 NewServer がエラーを返し、サーバーを作らないことを確認する
 func TestServerReturnsErrorWhenCACertLoadingFails(t *testing.T) {
+	setAwsEnvForTest(t, "")
+
 	config := Config{
 		ListenAddr: "127.0.0.1",
 		// 存在しないファイルを指定し、クライアント認証用の CA 証明書の読み込みを失敗させる
@@ -937,8 +982,116 @@ func TestServerReturnsErrorWhenCACertLoadingFails(t *testing.T) {
 	assert.Nil(t, s, "サーバーは作られない")
 }
 
-// onResultFuncForTest は、テストで getServiceHandler や NewAmazonTranscribeV2Handler に渡す、
-// 何もしない結果の送信関数
-func onResultFuncForTest(context.Context, io.WriteCloser, string, string, string, any) error {
-	return nil
+// TestServerEmptyRegionFailsAtFirstStream は、 リージョンが空の場合に NewServer は
+// エラーを返さずにクライアントを作り、 最初のストリームの開始で失敗することを確認する
+//
+// LoadDefaultConfig は認証情報の取得 (Retrieve) を呼ばず、 リージョンの検証も操作の実行時に行う。
+func TestServerEmptyRegionFailsAtFirstStream(t *testing.T) {
+	setAwsEnvForTest(t, "")
+	// リージョンの環境変数も空にして、 リージョンを未設定にする
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		DisableSilentPacket: true,
+	}
+	s, err := NewServer(&config, "aws")
+	require.NoError(t, err, "リージョンが空でも NewServer はエラーを返さない")
+	require.NotNil(t, s.awsTranscribeClient, "Server が保持する AWS のクライアント")
+
+	at := NewAmazonTranscribeV2(*s.config, "ja-JP", 48000, 1)
+	at.awsTranscribeClient = s.awsTranscribeClient
+	_, err = at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
+	require.Error(t, err, "最初のストリームの開始でエラーになる")
+	assert.Contains(t, err.Error(), "Missing Region", "リージョンが未設定のエラー")
+}
+
+// TestServerNoCredentialsFailsAtFirstStream は、 静的キーも後続の認証情報源もない場合に
+// NewServer はエラーを返さずにクライアントを作り、 最初のストリームの開始で失敗することを確認する
+//
+// IMDS への問い合わせで待たないよう、 AWS_EC2_METADATA_DISABLED を設定して無効にする。
+func TestServerNoCredentialsFailsAtFirstStream(t *testing.T) {
+	setAwsEnvForTest(t, "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	config := Config{
+		ListenAddr:          "127.0.0.1",
+		AwsRegion:           "us-east-1",
+		DisableSilentPacket: true,
+	}
+	s, err := NewServer(&config, "aws")
+	require.NoError(t, err, "認証情報がなくても NewServer はエラーを返さない")
+	require.NotNil(t, s.awsTranscribeClient, "Server が保持する AWS のクライアント")
+
+	at := NewAmazonTranscribeV2(*s.config, "ja-JP", 48000, 1)
+	at.awsTranscribeClient = s.awsTranscribeClient
+	_, err = at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
+	require.Error(t, err, "最初のストリームの開始でエラーになる")
+	assert.Contains(t, err.Error(), "failed to refresh cached credentials", "認証情報を取得できないエラー")
+}
+
+// TestServerAWSReusesIdleConnectionAcrossStreams は、 keep-alive が有効な場合に、
+// 共有したクライアントの Transport のアイドル接続が次のストリームで再利用されることを確認する
+//
+// HTTPS (HTTP/2) で 403 を返すテスト用のサーバーを立て、 同じクライアントで Start を 2 回呼び、
+// サーバーが受け付けた TCP 接続の数で確認する。 keep-alive が無効な場合は、 接続が再利用されない
+// (接続の数が 2 になると) こともあわせて確認する。
+func TestServerAWSReusesIdleConnectionAcrossStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		disableKeepAlive bool
+		wantConns        int32
+	}{
+		{"keep-alive 有効", false, 1},
+		{"keep-alive 無効", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var conns atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// StartStreamTranscription のリクエストに 403 を返して、 ストリームを終わらせる
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+			}))
+			srv.EnableHTTP2 = true
+			// 接続が作られるたびに数える
+			srv.Config.ConnState = func(c net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					conns.Add(1)
+				}
+			}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			// テスト用のサーバーの証明書を CA として SSL_CERT_FILE に設定する
+			caFile := filepath.Join(t.TempDir(), "ca.pem")
+			caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+			require.NoError(t, os.WriteFile(caFile, caPEM, 0o600), "証明書の書き出しに失敗した")
+			t.Setenv("SSL_CERT_FILE", caFile)
+			setAwsEnvForTest(t, srv.URL)
+
+			disableKeepAlives := tc.disableKeepAlive
+			config := Config{
+				ListenAddr:               "127.0.0.1",
+				AwsRegion:                "us-east-1",
+				DisableSilentPacket:      true,
+				AwsHTTPDisableKeepAlives: &disableKeepAlives,
+			}
+			s, err := NewServer(&config, "aws")
+			require.NoError(t, err, "サーバーの生成に失敗した")
+
+			// 同じクライアントで 2 回ストリームを始める
+			at := NewAmazonTranscribeV2(*s.config, "ja-JP", 48000, 1)
+			at.awsTranscribeClient = s.awsTranscribeClient
+			for i := 0; i < 2; i++ {
+				_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
+				require.Error(t, err, "StartStreamTranscription が 403 を返す (%d 回目)", i+1)
+			}
+			assert.Equal(t, tc.wantConns, conns.Load(), "サーバーが受け付けた接続の数")
+		})
+	}
 }

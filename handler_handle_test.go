@@ -244,7 +244,8 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 // TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient は、
 // AmazonTranscribeV2Handler.Handle が渡されたクライアントの StartStreamTranscription を呼ぶことを確認する
 //
-// このテストは Handle を 1 回だけ呼び、渡したクライアントが使われることを確認する。
+// 同じハンドラーで Handle を 2 回呼び、リトライで Handle が繰り返し呼ばれても
+// 同じクライアントが使われることを確認する。
 func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
 	probeErr := errors.New("probe")
 	calls := 0
@@ -261,12 +262,15 @@ func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedCli
 	h.awsTranscribeClient = client
 
 	opusCh := make(chan opus, 1)
-	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
-	reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
-	assert.ErrorIs(t, err, probeErr, "Handle は共有クライアントのエラーを返す")
-	assert.Nil(t, reader, "Handle の reader")
-	assert.Nil(t, release, "Handle の release")
-	assert.Equal(t, 1, calls, "共有クライアントの StartStreamTranscription が 1 回呼ばれる")
+	// リトライで Handle が繰り返し呼ばれるように、同じハンドラーで 2 回呼ぶ
+	for i := 0; i < 2; i++ {
+		opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+		reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
+		assert.ErrorIs(t, err, probeErr, "Handle は共有クライアントのエラーを返す (%d 回目)", i+1)
+		assert.Nil(t, reader, "Handle の reader (%d 回目)", i+1)
+		assert.Nil(t, release, "Handle の release (%d 回目)", i+1)
+	}
+	assert.Equal(t, 2, calls, "共有クライアントの StartStreamTranscription が 2 回呼ばれる")
 }
 
 // TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient は、
@@ -274,7 +278,7 @@ func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedCli
 //
 // 本番の /speech は createSpeechHandler が prepareTranscribeHandler でクライアントを設定してから Handle を呼ぶため、
 // この経路には入らない。 Handle を直接呼ぶテスト向けの防御である。
-// Start は音声を読む前にエラーを返し、 Handle は opus2ogg の後始末（release）をしてからエラーを返す。
+// Start は音声を読む前にエラーを返し、 Handle は opus2ogg の後始末（ release ）をしてからエラーを返す。
 func TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient(t *testing.T) {
 	config := Config{}
 	header := soraHeader{
@@ -292,4 +296,10 @@ func TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient(t *testi
 	assert.EqualError(t, err, "aws transcribe client is not configured", "クライアントが未設定なら Handle は Start のエラーを返す")
 	assert.Nil(t, reader, "Handle の reader")
 	assert.Nil(t, release, "Handle の release")
+}
+
+// onResultFuncForTest は、テストで getServiceHandler や NewAmazonTranscribeV2Handler に渡す、
+// 何もしない結果の送信関数
+func onResultFuncForTest(context.Context, io.WriteCloser, string, string, string, any) error {
+	return nil
 }

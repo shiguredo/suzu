@@ -29,7 +29,7 @@ func init() {
 // AWS SDK の型を使うフィールドはこの AWS 用のファイルに定義し、 Server に埋め込む。
 type awsTranscribeClientHolder struct {
 	// Amazon Transcribe のクライアント
-	// NewServer が生成する（prepareTranscribeClient を参照）
+	// NewServer が生成する（ prepareTranscribeClient を参照）
 	awsTranscribeClient *transcribestreaming.Client
 }
 
