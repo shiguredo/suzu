@@ -1,7 +1,7 @@
 # 同じ type: error の結果をクライアントに 2 回送信する
 
 - Created: 2026-11-20
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-24
 - Branch: feature/fix-duplicate-type-error-result
 - Polished: 2026-12-17
 
@@ -34,3 +34,23 @@
 - type: error を送る経路では、クライアントが受け取る type: error が 1 行だけで、末尾に改行がある。
 - リトライの対象となるエラーで再接続に成功した場合、type: error を送らない。
 - レスポンスのすべての行を確認して、type: error が 1 行だけであることと、その行が改行で終わっていることを検証するテストがある。少なくとも「packet read error」と「onresultfunc error」の経路を確認する。
+
+## 解決方法
+
+- type: error の結果をクライアントに書き込むのは `handler.go` の `createSpeechHandler` だけにした
+  - 4 か所の `json.Marshal(NewSuzuErrorResponse(err))` と `w.Write(errMessage)` を `writeSuzuErrorResult` にまとめ、 `json.NewEncoder(w).Encode` で末尾に改行を付けて書くようにした
+  - 対象は `SuzuError` 以外の `Handle` のエラー (`SuzuConfError` の場合も含む)、 `ErrServerDisconnected` で `max_retry` が 1 未満の場合とリトライの上限を超えた場合、 `ErrServerDisconnected` 以外の `reader.Read` のエラー
+- サービスハンドラーから type: error の結果を書く処理を削除し、 `w.CloseWithError(err)` だけにした (`encoder.Encode(NewSuzuErrorResponse(err))` を削除)
+  - `test_handler.go` の `TestHandler.Handle`: 音声の読み込みのエラーと `OnResultFunc` のエラー
+  - `speech_to_text_handler.go` の `SpeechToTextHandler.Handle`: `stream.Recv()` のエラーと `OnResultFunc` のエラー
+  - `amazon_transcribe_v2_handler.go` の `AmazonTranscribeV2Handler.Handle`: `OnResultFunc` のエラー
+  - `test_handler.go` で使わなくなった `zlog` の import を削除した
+- リトライの対象となるエラーで `ErrServerDisconnected` を付けるときは type: error を書かずに `CloseWithError` だけを行い、 `createSpeechHandler` がリトライするかどうかを判断してから type: error を書くようにした (リトライで再接続に成功した場合は書かない)
+- `test_handler_test.go` のテストを追加 / 変更した
+  - `assertSingleErrorResultForTest` を追加し、レスポンスのボディが type: error の結果 1 行だけで末尾が改行であることをヘルパーで確認するようにした
+  - 「packet read error」のサブテスト: レスポンスのすべての行を確認する (1 行・末尾改行・type・reason・message)
+  - 「onresultfunc error」のサブテスト: レスポンスのすべての行を確認する
+  - 「SuzuConfError は type: error の結果を送信してからそのまま返す」のサブテスト: `assertSingleErrorResultForTest` で確認する
+  - `TestCreateSpeechHandlerDoesNotSendTypeErrorOnRetry` と `retryTargetHandleForTest` を追加し、リトライの対象となるエラーで再接続に成功した場合に type: error の結果を送らず、2 回目の結果だけを送ることを確認する
+- `CHANGES.md` の `## develop` の `[FIX]` にエントリを追加した
+- 確認したこと: `gofmt -l`、 `go vet .`、 `staticcheck` の指摘なし、 `go test -race` がすべて通る。 `review-diff-code` を 3 周し致命的・重要の指摘なし
