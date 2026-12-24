@@ -92,7 +92,7 @@ func (h *TestHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, 
 			buf := make([]byte, FrameSize)
 			n, err := reader.Read(buf)
 			if err != nil {
-				// type: error の結果は createSpeechHandler が書くため、ここではエラーだけを返す
+				// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 				w.CloseWithError(err)
 				return
 			}
@@ -104,7 +104,7 @@ func (h *TestHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, 
 
 				if h.OnResultFunc != nil {
 					if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, result); err != nil {
-						// type: error の結果は createSpeechHandler が書くため、ここではエラーだけを返す
+						// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 						w.CloseWithError(err)
 						return
 					}

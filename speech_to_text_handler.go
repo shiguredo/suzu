@@ -193,7 +193,7 @@ func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, oggF
 					err = errors.Join(err, ErrServerDisconnected)
 				}
 
-				// type: error の結果は createSpeechHandler が書くため、ここではエラーだけを返す
+				// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 				w.CloseWithError(err)
 				return
 			}
@@ -222,7 +222,7 @@ func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, oggF
 
 			if h.OnResultFunc != nil {
 				if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, resp.Results); err != nil {
-					// type: error の結果は createSpeechHandler が書くため、ここではエラーだけを返す
+					// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 					w.CloseWithError(err)
 					return
 				}

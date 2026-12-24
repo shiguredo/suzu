@@ -240,7 +240,7 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 						}
 
 						if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, results); err != nil {
-							// type: error の結果は createSpeechHandler が書くため、ここではエラーだけを返す
+							// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 							w.CloseWithError(err)
 							return
 						}
