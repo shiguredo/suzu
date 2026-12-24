@@ -149,6 +149,8 @@
   - サービスハンドラーは type: error の結果を書かず、エラーを返すだけにする
   - type: error の結果は createSpeechHandler が書き、末尾に改行を付ける
   - リトライの対象となるエラーでは、リトライするかどうかを判断する前に type: error の結果を送らない
+  - GCP の stream.Recv() が返したリトライの対象となるエラーの reason は、元のエラーの文字列だけになる
+    - 以前は 1 行目に元のエラーと SERVER-DISCONNECTED が改行で連結された文字列、 2 行目に元のエラーを送っていた
   - @Hexa
 
 ### misc

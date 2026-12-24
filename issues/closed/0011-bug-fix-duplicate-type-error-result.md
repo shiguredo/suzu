@@ -46,6 +46,7 @@
   - `amazon_transcribe_v2_handler.go` の `AmazonTranscribeV2Handler.Handle`: `OnResultFunc` のエラー
   - `test_handler.go` で使わなくなった `zlog` の import を削除した
 - リトライの対象となるエラーで `ErrServerDisconnected` を付けるときは type: error を書かずに `CloseWithError` だけを行い、 `createSpeechHandler` がリトライするかどうかを判断してから type: error を書くようにした (リトライで再接続に成功した場合は書かない)
+  - `ErrServerDisconnected` を含むエラーでは `createSpeechHandler` が `Unwrap` した最初の要素 (`errs[0]`) を reason に使う。 GCP の `stream.Recv()` が返したリトライの対象となるエラーでは、 1 行に減った結果の reason が元のエラーの文字列だけになる (以前は 1 行目に元のエラーと `ErrServerDisconnected` が連結された文字列、 2 行目に元のエラーを送っていた)
 - `test_handler_test.go` のテストを追加 / 変更した
   - `assertSingleErrorResultForTest` を追加し、レスポンスのボディが type: error の結果 1 行だけで末尾が改行であることをヘルパーで確認するようにした
   - 「packet read error」のサブテスト: レスポンスのすべての行を確認する (1 行・末尾改行・type・reason・message)
