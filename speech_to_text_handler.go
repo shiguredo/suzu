@@ -193,14 +193,7 @@ func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, oggF
 					err = errors.Join(err, ErrServerDisconnected)
 				}
 
-				if err := encoder.Encode(NewSuzuErrorResponse(err)); err != nil {
-					zlog.Error().
-						Err(err).
-						Str("channel_id", h.ChannelID).
-						Str("connection_id", h.ConnectionID).
-						Send()
-				}
-
+				// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 				w.CloseWithError(err)
 				return
 			}
@@ -229,13 +222,7 @@ func (h *SpeechToTextHandler) Handle(ctx context.Context, opusCh chan opus, oggF
 
 			if h.OnResultFunc != nil {
 				if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, resp.Results); err != nil {
-					if err := encoder.Encode(NewSuzuErrorResponse(err)); err != nil {
-						zlog.Error().
-							Err(err).
-							Str("channel_id", h.ChannelID).
-							Str("connection_id", h.ConnectionID).
-							Send()
-					}
+					// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 					w.CloseWithError(err)
 					return
 				}

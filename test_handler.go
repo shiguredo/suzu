@@ -7,8 +7,6 @@ import (
 	"io"
 	"os"
 	"sync"
-
-	zlog "github.com/rs/zerolog/log"
 )
 
 func init() {
@@ -94,15 +92,7 @@ func (h *TestHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, 
 			buf := make([]byte, FrameSize)
 			n, err := reader.Read(buf)
 			if err != nil {
-				if err != io.EOF {
-					if err := encoder.Encode(NewSuzuErrorResponse(err)); err != nil {
-						zlog.Error().
-							Err(err).
-							Str("channel_id", h.ChannelID).
-							Str("connection_id", h.ConnectionID).
-							Send()
-					}
-				}
+				// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 				w.CloseWithError(err)
 				return
 			}
@@ -114,13 +104,7 @@ func (h *TestHandler) Handle(ctx context.Context, opusCh chan opus, _ *os.File, 
 
 				if h.OnResultFunc != nil {
 					if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, result); err != nil {
-						if err := encoder.Encode(NewSuzuErrorResponse(err)); err != nil {
-							zlog.Error().
-								Err(err).
-								Str("channel_id", h.ChannelID).
-								Str("connection_id", h.ConnectionID).
-								Send()
-						}
+						// エラーは CloseWithError で伝える。 type: error の結果を書くかどうかは createSpeechHandler がエラーの種類で決める
 						w.CloseWithError(err)
 						return
 					}
