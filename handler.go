@@ -157,6 +157,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 				Send()
 			return newHTTPError(http.StatusInternalServerError)
 		}
+		s.prepareTranscribeHandler(serviceHandler)
 
 		// Ogg ファイルを保存するかどうかを決める前に、ファイル名を検証する
 		//

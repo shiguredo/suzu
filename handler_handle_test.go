@@ -3,6 +3,7 @@ package suzu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -195,13 +196,18 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 		AwsRegion:           "us-east-1",
 		DisableSilentPacket: true,
 	}
+	// 本番は NewServer が起動時に作るクライアントを共有する
+	// ここでは Handle を直接呼ぶため、同じように作ったクライアントを設定する
+	client, err := NewAmazonTranscribeClientV2(config)
+	require.NoError(t, err, "クライアントの生成に失敗した")
 	header := soraHeader{
 		SoraChannelID:    "ogg-test",
 		SoraSessionID:    "RELEASEFAILURE0000000001",
 		SoraConnectionID: "RELEASEFAILURE0000000001",
 	}
-	var onResultFunc func(context.Context, io.WriteCloser, string, string, string, any) error
-	h := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFunc)
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	h.awsTranscribeClient = client
 
 	oggDir := t.TempDir()
 	path, err := oggFilePath(oggDir, header)
@@ -233,4 +239,67 @@ func TestAmazonTranscribeV2HandlerHandleReleasesOnStartFailure(t *testing.T) {
 	require.NotEmpty(t, pages, "Ogg のページ")
 	last := pages[len(pages)-1]
 	assert.NotZero(t, last.HeaderType&pageHeaderTypeEndOfStream, "最後のページの EOS")
+}
+
+// TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient は、
+// AmazonTranscribeV2Handler.Handle が渡されたクライアントの StartStreamTranscription を呼ぶことを確認する
+//
+// 同じハンドラーで Handle を 2 回呼び、リトライで Handle が繰り返し呼ばれても
+// 同じクライアントが使われることを確認する。
+func TestAmazonTranscribeV2HandlerHandleCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
+	probeErr := errors.New("probe")
+	calls := 0
+	client := sharedClientForProbeTest(&calls, probeErr)
+
+	config := Config{}
+	header := soraHeader{
+		SoraChannelID:    "test-channel-id",
+		SoraSessionID:    "test-session-id",
+		SoraConnectionID: "test-connection-id",
+	}
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	h.awsTranscribeClient = client
+
+	opusCh := make(chan opus, 1)
+	// リトライで Handle が繰り返し呼ばれるように、同じハンドラーで 2 回呼ぶ
+	for i := 0; i < 2; i++ {
+		opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+		reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
+		assert.ErrorIs(t, err, probeErr, "Handle は共有クライアントのエラーを返す (%d 回目)", i+1)
+		assert.Nil(t, reader, "Handle の reader (%d 回目)", i+1)
+		assert.Nil(t, release, "Handle の release (%d 回目)", i+1)
+	}
+	assert.Equal(t, 2, calls, "共有クライアントの StartStreamTranscription が 2 回呼ばれる")
+}
+
+// TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient は、
+// AmazonTranscribeV2Handler にクライアントが設定されていない場合に、 Handle が Start のエラーを返すことを確認する
+//
+// 本番の /speech は createSpeechHandler が prepareTranscribeHandler でクライアントを設定してから Handle を呼ぶため、
+// この経路には入らない。 Handle を直接呼ぶテスト向けの防御である。
+// Start は音声を読む前にエラーを返し、 Handle は opus2ogg の後始末（ release ）をしてからエラーを返す。
+func TestAmazonTranscribeV2HandlerHandleReturnsErrorWithoutSharedClient(t *testing.T) {
+	config := Config{}
+	header := soraHeader{
+		SoraChannelID:    "test-channel-id",
+		SoraSessionID:    "test-session-id",
+		SoraConnectionID: "test-connection-id",
+	}
+	h, ok := NewAmazonTranscribeV2Handler(config, header.SoraChannelID, header.SoraConnectionID, 48000, 1, "ja-JP", onResultFuncForTest).(*AmazonTranscribeV2Handler)
+	require.True(t, ok, "AWS のサービスハンドラー")
+	require.Nil(t, h.awsTranscribeClient, "ハンドラーに設定されていないクライアント")
+
+	opusCh := make(chan opus, 1)
+	opusCh <- opus{Payload: []byte{0xFC, 0xFF, 0x01}}
+	reader, release, err := h.Handle(t.Context(), opusCh, nil, header)
+	assert.EqualError(t, err, "aws transcribe client is not configured", "クライアントが未設定なら Handle は Start のエラーを返す")
+	assert.Nil(t, reader, "Handle の reader")
+	assert.Nil(t, release, "Handle の release")
+}
+
+// onResultFuncForTest は、テストで getServiceHandler や NewAmazonTranscribeV2Handler に渡す、
+// 何もしない結果の送信関数
+func onResultFuncForTest(context.Context, io.WriteCloser, string, string, string, any) error {
+	return nil
 }

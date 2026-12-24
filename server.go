@@ -28,10 +28,15 @@ type Server struct {
 	mainServer *http.Server
 	// Prometheus のメトリクスを公開する Exporter
 	exporterServer *http.Server
+
+	// AWS SDK（ Amazon Transcribe ）のクライアント
+	// AWS SDK の型を使うフィールドは AWS 用のファイルで定義した awsTranscribeClientHolder に置き、ここに埋め込む
+	awsTranscribeClientHolder
 }
 
 // NewServer はメインサーバーと Exporter を組み立てる
 // /speech には service で指定したサービスのハンドラーを登録する
+// service が aws または awsv2 のときは Amazon Transcribe のクライアントも作って保持する
 func NewServer(c *Config, service string) (*Server, error) {
 	_, err := netip.ParseAddr(c.ListenAddr)
 	if err != nil {
@@ -101,6 +106,12 @@ func NewServer(c *Config, service string) (*Server, error) {
 		// Exporter もエラー応答の形式をメインサーバーとそろえるため、404 / 405 を JSON で返す
 		// アクセスログとメトリクスの計測は行わない
 		Handler: newJSONErrorRouter(exporterMux),
+	}
+
+	// ここまででエラーを返すことがなくなってから行い、失敗した場合でも Server に
+	// 使われないクライアントを残さない
+	if err := s.prepareTranscribeClient(service); err != nil {
+		return nil, err
 	}
 
 	zlog.Info().Str("service_type", service).Send()

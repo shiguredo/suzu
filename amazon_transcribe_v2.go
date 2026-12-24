@@ -31,6 +31,12 @@ type AmazonTranscribeV2 struct {
 	SessionID                         string
 	Debug                             bool
 	Config                            Config
+
+	// Amazon Transcribe のクライアント
+	// Server が保持するクライアントを prepareTranscribeHandler がハンドラーに渡し、
+	// AmazonTranscribeV2Handler.Handle がハンドラーの awsTranscribeClient を設定する
+	// テストでは構造体の awsTranscribeClient に直接設定する
+	awsTranscribeClient *transcribestreaming.Client
 }
 
 func NewAmazonTranscribeV2(c Config, languageCode string, sampleRateHertz, audioChannelCount int64) *AmazonTranscribeV2 {
@@ -108,7 +114,8 @@ func NewAmazonTranscribeClientV2(c Config) (*transcribestreaming.Client, error) 
 		}
 	})
 
-	ctx := context.TODO()
+	// 起動時の処理のため、リクエストの ctx ではなく context.Background() を渡す
+	ctx := context.Background()
 
 	var clientLogMode aws.ClientLogMode
 	if c.Debug {
@@ -240,7 +247,13 @@ func (r audioSendEndReason) shouldCloseReader() bool {
 }
 
 func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header soraHeader) (*transcribestreaming.StartStreamTranscriptionEventStream, error) {
-	config := at.Config
+	// クライアントは Server が保持するものを引き継ぐ。
+	// 音声の読み込みや開始ログの前に確認し、未設定なら I/O を行わずにエラーを返す
+	// Start はクライアントを作らない
+	client := at.awsTranscribeClient
+	if client == nil {
+		return nil, errors.New("aws transcribe client is not configured")
+	}
 
 	audioData, err := receiveFirstAudioData(r)
 	if err != nil {
@@ -252,10 +265,6 @@ func (at *AmazonTranscribeV2) Start(ctx context.Context, r io.ReadCloser, header
 		Str("connection_id", header.SoraConnectionID).
 		Msg("Starting Amazon Transcribe stream")
 
-	client, err := NewAmazonTranscribeClientV2(config)
-	if err != nil {
-		return nil, err
-	}
 	input := NewStartStreamTranscriptionInputV2(at)
 
 	resp, err := client.StartStreamTranscription(ctx, &input)

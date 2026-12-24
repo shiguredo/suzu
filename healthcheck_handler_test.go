@@ -31,7 +31,7 @@ func TestHealthcheckHandler(t *testing.T) {
 		TimeToWaitForOpusPacketMs: 500,
 	}
 
-	s, err := NewServer(&config, "aws")
+	s, err := NewServer(&config, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

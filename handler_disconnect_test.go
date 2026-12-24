@@ -290,17 +290,23 @@ func startSilentServerForTest(t *testing.T) string {
 	return "http://" + ln.Addr().String()
 }
 
-// setAwsEnvForTest は、AWS SDK がローカルの宛先へリクエストを送れるように環境変数を設定する
+// setAwsEnvForTest は、 AWS SDK の環境変数をテスト用の値に固定する
+// endpoint が空でない場合は、ローカルのテスト用の宛先へリクエストを送る
 // 認証情報はローカルの宛先に送るための仮の値である
+// endpoint が空の場合は、接続先の環境変数に空文字を設定する（ AWS SDK は空文字を未設定として扱う）
+// HOME も一時ディレクトリにして、開発者の ~/.aws に依存しないようにする
+// AWS_DEFAULTS_MODE も空にして、開発者の環境変数の値に依存しないようにする
 func setAwsEnvForTest(t *testing.T, endpoint string) {
 	t.Helper()
 
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AWS_ENDPOINT_URL_TRANSCRIBE_STREAMING", endpoint)
 	t.Setenv("AWS_ACCESS_KEY_ID", "test-access-key-id")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret-access-key")
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_DEFAULTS_MODE", "")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 }
@@ -381,12 +387,19 @@ func TestAmazonTranscribeV2StartReturnsOnContextCancel(t *testing.T) {
 				DisableSilentPacket:            true,
 				AwsHTTPResponseHeaderTimeoutMs: &headerTimeoutMs,
 			}
+			// 本番は NewServer が起動時に作るクライアントを共有する
+			// ここでは Start を直接呼ぶため、同じように作ったクライアントを設定する
+			client, err := NewAmazonTranscribeClientV2(config)
+			if err != nil {
+				t.Fatalf("クライアントの生成に失敗した : %v", err)
+			}
 			header := soraHeader{
 				SoraChannelID:    "test-channel-id",
 				SoraSessionID:    "test-session-id",
 				SoraConnectionID: "test-connection-id",
 			}
 			at := NewAmazonTranscribeV2(config, "ja-JP", 48000, 1)
+			at.awsTranscribeClient = client
 
 			// opus2ogg で作った io.ReadCloser を Start に渡し、音声を 1 つ送らせる
 			body := newBlockingBodyForTest(1)

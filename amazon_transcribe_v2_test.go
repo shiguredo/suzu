@@ -2,15 +2,18 @@ package suzu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/smithy-go/middleware"
@@ -571,4 +574,63 @@ func TestNewAmazonTranscribeClientV2_AddsCloseInputStreamWriterMiddleware(t *tes
 	require.NotEqual(t, -1, mw, "追加したミドルウェアが Finalize の並びにない : %v", finalizeIDs)
 	assert.Less(t, signing, initStream, "Signing は InitializeStreamWriter より前にある : %v", finalizeIDs)
 	assert.Less(t, initStream, mw, "追加したミドルウェアは InitializeStreamWriter より後にある : %v", finalizeIDs)
+}
+
+// readCalledReaderForTest は、 Read が呼ばれたかどうかを記録するテスト用の io.Reader
+type readCalledReaderForTest struct {
+	readCalled bool
+}
+
+func (r *readCalledReaderForTest) Read([]byte) (int, error) {
+	r.readCalled = true
+	return 0, io.EOF
+}
+
+// TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient は、 AmazonTranscribeV2.awsTranscribeClient が
+// 設定されていない場合に、 Start が音声を読む前にエラーを返すことを確認する
+func TestAmazonTranscribeV2StartReturnsErrorWithoutSharedClient(t *testing.T) {
+	c := Config{}
+	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
+
+	// 音声を読まないことを確認するため、 Read が呼ばれたら記録する
+	r := &readCalledReaderForTest{}
+	_, err := at.Start(t.Context(), io.NopCloser(r), soraHeader{})
+	assert.EqualError(t, err, "aws transcribe client is not configured", "クライアントが設定されていなければ Start はエラーを返す")
+	assert.False(t, r.readCalled, "クライアントが未設定なら音声を読まない")
+}
+
+// sharedClientForProbeTest は、 StartStreamTranscription が呼ばれたことを記録するプローブを
+// APIOptions に追加したクライアントを返す
+//
+// プローブは、操作のミドルウェアのスタックを組み立てるときに呼ばれる。 Start や Handle が
+// 共有クライアントの StartStreamTranscription を呼ぶとプローブが呼ばれ、返したエラーで操作を止める。
+func sharedClientForProbeTest(calls *int, err error) *transcribestreaming.Client {
+	probe := func(stack *middleware.Stack) error {
+		*calls++
+		return err
+	}
+	cfg := aws.Config{
+		Region:     "us-east-1",
+		APIOptions: []func(*middleware.Stack) error{probe},
+	}
+	return transcribestreaming.NewFromConfig(cfg)
+}
+
+// TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient は、 Start が
+// 渡されたクライアントの StartStreamTranscription を呼ぶことを確認する
+//
+// 渡したクライアントにプローブを追加し、 Start が別のクライアントを作るようになると
+// プローブが呼ばれなくなる。
+func TestAmazonTranscribeV2StartCallsStartStreamTranscriptionOnSharedClient(t *testing.T) {
+	probeErr := errors.New("probe")
+	calls := 0
+	client := sharedClientForProbeTest(&calls, probeErr)
+
+	c := Config{}
+	at := NewAmazonTranscribeV2(c, "ja-JP", 48000, 1)
+	at.awsTranscribeClient = client
+
+	_, err := at.Start(t.Context(), io.NopCloser(strings.NewReader("\xfc\xff\xfe")), soraHeader{})
+	assert.ErrorIs(t, err, probeErr, "Start は共有クライアントのエラーを返す")
+	assert.Equal(t, 1, calls, "共有クライアントの StartStreamTranscription が 1 回呼ばれる")
 }

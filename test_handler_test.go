@@ -219,7 +219,7 @@ func TestSpeechHandler(t *testing.T) {
 
 		config.TimeToWaitForOpusPacketMs = 100
 
-		s, err := NewServer(&config, "aws")
+		s, err := NewServer(&config, serviceType)
 		if err != nil {
 			t.Fatal(err)
 		}
