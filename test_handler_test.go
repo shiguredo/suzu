@@ -536,26 +536,29 @@ func assertSingleErrorResultForTest(t *testing.T, body string, reason string) {
 	assert.Empty(t, result.Message, "結果の message")
 }
 
-// retryTargetHandleForTest は、 1 回目の Handle で返す reader をリトライ対象のエラーで閉じ、
-// 2 回目の Handle で返す reader に結果を 1 つ書いて閉じるサービスハンドラー
+// retryTargetHandleForTest は、 failCalls 回目までの Handle で返す reader を
+// リトライ対象のエラーで閉じ、それ以降の Handle で返す reader に結果を 1 つ書いて閉じる
+// サービスハンドラー
 type retryTargetHandleForTest struct {
 	handleCalls int
 	retryCount  int
+	// failCalls は、 リトライ対象のエラーで reader を閉じる Handle の呼び出し回数
+	failCalls int
 }
 
-// Handle は、 1 回目は外部サービスからの切断を表すエラーで reader を閉じ、
-// 2 回目は結果を 1 つ書いて reader を閉じる
+// Handle は、 failCalls 回目までは外部サービスからの切断を表すエラーで reader を閉じ、
+// それ以降は結果を 1 つ書いて reader を閉じる
 func (h *retryTargetHandleForTest) Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, func(), error) {
 	h.handleCalls++
 	r, w := io.Pipe()
-	if h.handleCalls == 1 {
+	if h.handleCalls <= h.failCalls {
 		// リトライの対象となるエラーで reader を閉じる
 		go func() {
 			_ = w.CloseWithError(errors.Join(errors.New("stream recv error"), ErrServerDisconnected))
 		}()
 		return r, nil, nil
 	}
-	// 2 回目は結果を 1 つ書いて正常に終わる
+	// failCalls 回目を超えた Handle は結果を 1 つ書いて正常に終わる
 	go func() {
 		if err := json.NewEncoder(w).Encode(NewTestResult("ch_0", "result")); err != nil {
 			_ = w.CloseWithError(err)
@@ -581,7 +584,7 @@ func (h *retryTargetHandleForTest) IsRetryTarget(any) bool { return false }
 // リトライの判断をする前に type: error を送ると、再接続に成功してもクライアントに
 // エラーが通知されてしまう。
 func TestCreateSpeechHandlerDoesNotSendTypeErrorOnRetry(t *testing.T) {
-	handler := &retryTargetHandleForTest{}
+	handler := &retryTargetHandleForTest{failCalls: 1}
 	NewServiceHandlerFuncs.register("test", func(Config, string, string, uint32, uint16, string, any) serviceHandlerInterface {
 		return handler
 	})
@@ -616,4 +619,55 @@ func TestCreateSpeechHandlerDoesNotSendTypeErrorOnRetry(t *testing.T) {
 	var result TranscriptionResult
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &result), "結果を JSON として解釈できなかった")
 	assert.Equal(t, "test", result.Type, "結果の type")
+}
+
+// TestCreateSpeechHandlerSendsSingleTypeErrorWhenNotRetrying は、リトライしない設定のときと
+// リトライの上限を超えたときに、 type: error の結果が 1 行だけで、末尾が改行であることを確認する
+func TestCreateSpeechHandlerSendsSingleTypeErrorWhenNotRetrying(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		maxRetry  int
+		failCalls int
+		wantCalls int
+		wantErr   bool
+	}{
+		// MaxRetry が 1 未満のときは、 ErrServerDisconnected を受け取ってもリトライしない
+		{"max_retry が 1 未満でリトライしない", 0, 1, 1, true},
+		// MaxRetry が 1 のときは 1 回リトライし、それでも失敗すると上限を超える
+		{"リトライの上限を超える", 1, 2, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := &retryTargetHandleForTest{failCalls: tc.failCalls}
+			NewServiceHandlerFuncs.register("test", func(Config, string, string, uint32, uint16, string, any) serviceHandlerInterface {
+				return handler
+			})
+			defer NewServiceHandlerFuncs.register("test", NewTestHandler)
+
+			config := Config{
+				ListenAddr: "127.0.0.1",
+				MaxRetry:   tc.maxRetry,
+			}
+			s, err := NewServer(&config, "test")
+			require.NoError(t, err, "サーバーの生成に失敗した")
+
+			req := httptest.NewRequest("POST", "/test", http.NoBody)
+			req.Header.Set("sora-audio-streaming-language-code", "ja-JP")
+			req.Proto = "HTTP/2.0"
+			req.ProtoMajor = 2
+			req.ProtoMinor = 0
+			rec := httptest.NewRecorder()
+
+			h := s.createSpeechHandler("test", nil)
+			err = h(rec, req)
+			if tc.wantErr {
+				assert.ErrorIs(t, err, ErrServerDisconnected, "createSpeechHandler のエラー")
+			} else {
+				assert.NoError(t, err, "createSpeechHandler のエラー")
+			}
+			assert.Equal(t, tc.wantCalls, handler.handleCalls, "Handle が呼ばれた回数")
+
+			// レスポンスのボディは type: error の結果 1 行だけで、末尾が改行である
+			assertSingleErrorResultForTest(t, rec.Body.String(), "stream recv error")
+		})
+	}
 }
