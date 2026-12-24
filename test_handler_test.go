@@ -619,6 +619,7 @@ func TestCreateSpeechHandlerDoesNotSendTypeErrorOnRetry(t *testing.T) {
 	var result TranscriptionResult
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &result), "結果を JSON として解釈できなかった")
 	assert.Equal(t, "test", result.Type, "結果の type")
+	assert.Equal(t, "result", result.Message, "2 回目の結果の message")
 }
 
 // TestCreateSpeechHandlerSendsSingleTypeErrorWhenNotRetrying は、リトライしない設定のときと
