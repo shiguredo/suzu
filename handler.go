@@ -510,7 +510,8 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 
 							orgErr := err
 
-							// サーバから切断されたが再度の接続が期待できないため type: error のエラーメッセージをクライアントに送信する
+							// クライアントから切断されていない、 io.EOF と ErrServerDisconnected 以外の reader.Read のエラー
+							// (音声の読み込みのエラーや OnResultFunc のエラーなど) は、 type: error のエラーメッセージをクライアントに送信してからエラーを返す
 							if err := writeSuzuErrorResult(w, err); err != nil {
 								zlog.Error().
 									Err(err).
