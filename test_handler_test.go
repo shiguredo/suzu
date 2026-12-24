@@ -536,8 +536,8 @@ func assertSingleErrorResultForTest(t *testing.T, body string, reason string) {
 	assert.Empty(t, result.Message, "結果の message")
 }
 
-// retryTargetHandleForTest は、 1 回目の Handle でリトライ対象のエラーを返し、
-// 2 回目の Handle で結果を 1 つ書いて正常に終わるサービスハンドラー
+// retryTargetHandleForTest は、 1 回目の Handle で返す reader をリトライ対象のエラーで閉じ、
+// 2 回目の Handle で返す reader に結果を 1 つ書いて閉じるサービスハンドラー
 type retryTargetHandleForTest struct {
 	handleCalls int
 	retryCount  int
