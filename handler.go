@@ -409,18 +409,8 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 					// type: error のエラーメッセージをクライアントに返して、リトライ対象から外す
 					var suzuConfErr *SuzuConfError
 					if errors.As(err, &suzuConfErr) {
-						errMessage, err := json.Marshal(NewSuzuErrorResponse(suzuConfErr))
-						if err != nil {
-							zlog.Error().
-								Err(err).
-								Str("channel_id", h.SoraChannelID).
-								Str("connection_id", h.SoraConnectionID).
-								Send()
-							return false, err
-						}
-
 						// 切断前にクライアントに type: error のエラーメッセージを返す
-						if _, err := w.Write(errMessage); err != nil {
+						if err := writeSuzuErrorResult(w, suzuConfErr); err != nil {
 							zlog.Error().
 								Err(err).
 								Str("channel_id", h.SoraChannelID).
@@ -469,17 +459,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 									Str("connection_id", h.SoraConnectionID).
 									Send()
 
-								errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
-								if err != nil {
-									zlog.Error().
-										Err(err).
-										Str("channel_id", h.SoraChannelID).
-										Str("connection_id", h.SoraConnectionID).
-										Send()
-									return false, err
-								}
-
-								if _, err := w.Write(errMessage); err != nil {
+								if err := writeSuzuErrorResult(w, err); err != nil {
 									zlog.Error().
 										Err(err).
 										Str("channel_id", h.SoraChannelID).
@@ -507,17 +487,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 									Str("connection_id", h.SoraConnectionID).
 									Send()
 
-								errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
-								if err != nil {
-									zlog.Error().
-										Err(err).
-										Str("channel_id", h.SoraChannelID).
-										Str("connection_id", h.SoraConnectionID).
-										Send()
-									return false, err
-								}
-
-								if _, err := w.Write(errMessage); err != nil {
+								if err := writeSuzuErrorResult(w, err); err != nil {
 									zlog.Error().
 										Err(err).
 										Str("channel_id", h.SoraChannelID).
@@ -541,17 +511,7 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 							orgErr := err
 
 							// サーバから切断されたが再度の接続が期待できないため type: error のエラーメッセージをクライアントに送信する
-							errMessage, err := json.Marshal(NewSuzuErrorResponse(err))
-							if err != nil {
-								zlog.Error().
-									Err(err).
-									Str("channel_id", h.SoraChannelID).
-									Str("connection_id", h.SoraConnectionID).
-									Send()
-								return false, err
-							}
-
-							if _, err := w.Write(errMessage); err != nil {
+							if err := writeSuzuErrorResult(w, err); err != nil {
 								zlog.Error().
 									Err(err).
 									Str("channel_id", h.SoraChannelID).
@@ -595,6 +555,12 @@ func (s *Server) createSpeechHandler(serviceType string, onResultFunc func(conte
 			return resultErr
 		}
 	}
+}
+
+// writeSuzuErrorResult は、 type: error の結果をクライアントに書き込む
+// 結果と同じく json.Encoder で書くため、末尾に改行が付く
+func writeSuzuErrorResult(w io.Writer, err error) error {
+	return json.NewEncoder(w).Encode(NewSuzuErrorResponse(err))
 }
 
 // flushResponse はバッファしているレスポンスをクライアントに送信する

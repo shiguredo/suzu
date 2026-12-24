@@ -11,11 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func readDumpFile(t *testing.T, filename string, d time.Duration) *io.PipeReader {
@@ -204,11 +206,8 @@ func TestSpeechHandler(t *testing.T) {
 			assert.Equal(t, "packet read error", err.Error())
 		}
 
-		line, err := rec.Body.ReadBytes([]byte("\n")[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		assert.Contains(t, string(line), "packet read error")
+		// レスポンスのすべての行を確認し、 type: error の結果が 1 行だけで末尾が改行であることを確認する
+		assertSingleErrorResultForTest(t, rec.Body.String(), "packet read error")
 	})
 
 	t.Run("silent packet", func(t *testing.T) {
@@ -283,6 +282,8 @@ func TestSpeechHandler(t *testing.T) {
 			assert.Equal(t, "ON-RESULT-ERROR", err.Error())
 		}
 
+		// レスポンスのすべての行を確認し、 type: error の結果が 1 行だけで末尾が改行であることを確認する
+		assertSingleErrorResultForTest(t, rec.Body.String(), "ON-RESULT-ERROR")
 	})
 
 	t.Run("stream error", func(t *testing.T) {
@@ -433,16 +434,12 @@ func TestSpeechHandler(t *testing.T) {
 
 		// type: error の結果を書き込んで送信済みのため、ステータスコードは 200 のまま
 		assert.Equal(t, http.StatusOK, rec.Code)
-		var result TranscriptionResult
-		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-			t.Fatalf("結果を JSON として解釈できなかった: %v", err)
-		}
-		assert.Equal(t, "error", result.Type)
 
 		// 送信した結果と同じ SuzuConfError が返る
 		var confErr *SuzuConfError
 		if assert.ErrorAs(t, err, &confErr) {
-			assert.Equal(t, confErr.Error(), result.Reason)
+			// レスポンスは type: error の結果 1 行だけで、末尾が改行である
+			assertSingleErrorResultForTest(t, rec.Body.String(), confErr.Error())
 		}
 	})
 
@@ -524,3 +521,99 @@ func (h *ConnectErrorTestHandler) GetRetryCount() int { return 0 }
 func (h *ConnectErrorTestHandler) ResetRetryCount() int { return 0 }
 
 func (h *ConnectErrorTestHandler) IsRetryTarget(any) bool { return false }
+
+// assertSingleErrorResultForTest は、レスポンスのボディが type: error の結果 1 行だけで、
+// 末尾が改行で終わっていることを確認する
+func assertSingleErrorResultForTest(t *testing.T, body string, reason string) {
+	t.Helper()
+	require.True(t, strings.HasSuffix(body, "\n"), "レスポンスのボディは改行で終わる")
+	lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+	require.Len(t, lines, 1, "レスポンスの行数")
+	var result TranscriptionResult
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &result), "結果を JSON として解釈できなかった")
+	assert.Equal(t, "error", result.Type, "結果の type")
+	assert.Equal(t, reason, result.Reason, "結果の reason")
+	assert.Empty(t, result.Message, "結果の message")
+}
+
+// retryTargetHandleForTest は、 1 回目の Handle でリトライ対象のエラーを返し、
+// 2 回目の Handle で結果を 1 つ書いて正常に終わるサービスハンドラー
+type retryTargetHandleForTest struct {
+	handleCalls int
+	retryCount  int
+}
+
+// Handle は、 1 回目は外部サービスからの切断を表すエラーで reader を閉じ、
+// 2 回目は結果を 1 つ書いて reader を閉じる
+func (h *retryTargetHandleForTest) Handle(context.Context, chan opus, *os.File, soraHeader) (*io.PipeReader, func(), error) {
+	h.handleCalls++
+	r, w := io.Pipe()
+	if h.handleCalls == 1 {
+		// リトライの対象となるエラーで reader を閉じる
+		go func() {
+			_ = w.CloseWithError(errors.Join(errors.New("stream recv error"), ErrServerDisconnected))
+		}()
+		return r, nil, nil
+	}
+	// 2 回目は結果を 1 つ書いて正常に終わる
+	go func() {
+		if err := json.NewEncoder(w).Encode(NewTestResult("ch_0", "result")); err != nil {
+			_ = w.CloseWithError(err)
+			return
+		}
+		_ = w.Close()
+	}()
+	return r, nil, nil
+}
+
+func (h *retryTargetHandleForTest) UpdateRetryCount() int {
+	h.retryCount++
+	return h.retryCount
+}
+
+func (h *retryTargetHandleForTest) GetRetryCount() int     { return h.retryCount }
+func (h *retryTargetHandleForTest) ResetRetryCount() int   { h.retryCount = 0; return 0 }
+func (h *retryTargetHandleForTest) IsRetryTarget(any) bool { return false }
+
+// TestCreateSpeechHandlerDoesNotSendTypeErrorOnRetry は、リトライの対象となるエラーで
+// 再接続に成功した場合に、 type: error の結果をクライアントに送らないことを確認する
+//
+// リトライの判断をする前に type: error を送ると、再接続に成功してもクライアントに
+// エラーが通知されてしまう。
+func TestCreateSpeechHandlerDoesNotSendTypeErrorOnRetry(t *testing.T) {
+	handler := &retryTargetHandleForTest{}
+	NewServiceHandlerFuncs.register("test", func(Config, string, string, uint32, uint16, string, any) serviceHandlerInterface {
+		return handler
+	})
+	defer NewServiceHandlerFuncs.register("test", NewTestHandler)
+
+	config := Config{
+		ListenAddr: "127.0.0.1",
+		MaxRetry:   1,
+	}
+	s, err := NewServer(&config, "test")
+	require.NoError(t, err, "サーバーの生成に失敗した")
+
+	req := httptest.NewRequest("POST", "/test", http.NoBody)
+	req.Header.Set("sora-audio-streaming-language-code", "ja-JP")
+	req.Proto = "HTTP/2.0"
+	req.ProtoMajor = 2
+	req.ProtoMinor = 0
+	rec := httptest.NewRecorder()
+
+	h := s.createSpeechHandler("test", nil)
+	err = h(rec, req)
+	require.NoError(t, err, "createSpeechHandler のエラー")
+	assert.Equal(t, http.StatusOK, rec.Code, "リトライで成功したリクエストのステータスコード")
+	assert.Equal(t, 2, handler.handleCalls, "Handle が呼ばれた回数")
+
+	// レスポンスのボディは、 2 回目の結果 1 行だけであり、 type: error の結果を含まない
+	body := rec.Body.String()
+	assert.NotContains(t, body, `"type":"error"`, "リトライで成功した場合は type: error を送らない")
+	require.True(t, strings.HasSuffix(body, "\n"), "レスポンスのボディは改行で終わる")
+	lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+	require.Len(t, lines, 1, "レスポンスの行数")
+	var result TranscriptionResult
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &result), "結果を JSON として解釈できなかった")
+	assert.Equal(t, "test", result.Type, "結果の type")
+}

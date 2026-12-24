@@ -240,14 +240,7 @@ func (h *AmazonTranscribeV2Handler) Handle(ctx context.Context, opusCh chan opus
 						}
 
 						if err := h.OnResultFunc(ctx, w, h.ChannelID, h.ConnectionID, h.LanguageCode, results); err != nil {
-							if err := encoder.Encode(NewSuzuErrorResponse(err)); err != nil {
-								zlog.Error().
-									Err(err).
-									Str("channel_id", h.ChannelID).
-									Str("connection_id", h.ConnectionID).
-									Str("session_id", at.SessionID).
-									Send()
-							}
+							// type: error の結果は createSpeechHandler が書くため、ここではエラーだけを返す
 							w.CloseWithError(err)
 							return
 						}
