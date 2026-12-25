@@ -96,7 +96,7 @@ $ sudo useradd --system --gid sora --no-create-home --shell /usr/sbin/nologin so
 ```
 
 ユニットの `User=sora` と `Group=sora` に合わせて、サービス用のファイルと、その配置先のディレクトリの所有者を `sora:sora` にします。
-リポジトリで[バイナリをビルド](USE.md#L9-L17) し、[設定ファイルを作成](USE.md#L19-L25)してください。
+リポジトリで[バイナリをビルド](#ビルド) し、[設定ファイルを作成](#設定ファイル)してください。
 `/home/sora/suzu` と `/home/sora/suzu/bin` を `sora:sora` 所有のディレクトリとして作成します。
 次のコマンドは、リポジトリルートで実行します。
 
@@ -115,13 +115,14 @@ $ sudo systemctl daemon-reload
 
 `bin/suzu` と `config.ini` を所定パスへ配置しないと、サービスは起動できません。
 起動スクリプトは `-C` だけを指定するので、`-service` の既定値 `aws` が使われます。
-GCP を使う場合は、起動スクリプトに `-service gcp` を渡すか、ユニットの `ExecStart` を変更してください。
+GCP を使う場合は、起動スクリプトの Suzu の実行行に `-service gcp` を追加してください。
+ユニットの `ExecStart` は起動スクリプトを実行する設定のままにします。
 
 ### ディレクトリと所有者
 
 `/home/sora/suzu` は、既定のログ出力先でもあります。
 `install -d` で `/home/sora/suzu` と `/home/sora/suzu/bin` をサービス用のディレクトリとして作成し、所有者を `sora:sora` に揃えます。
-`install -D` はコピー先の親ディレクトリを自動作成しますが、所有者を `sora:sora` にしません。
+コピー先のファイルに所有者を指定しても、`install -D` が自動作成した親ディレクトリの所有者は `sora:sora` になりません。そのため、親ディレクトリは `-d` で先に作成します。
 `/var/log/suzu` は、存在しない場合は作成され、存在する場合も `sora:sora` の所有者と
 `0755` の権限に調整されます。
 
@@ -131,15 +132,31 @@ GCP を使う場合は、起動スクリプトに `-service gcp` を渡すか、
 
 ### 起動と更新
 
-既存のユニットファイルを置き換えた場合は、適用前に `systemctl daemon-reload` を再実行してください。
-
 初回起動と自動起動の設定をする場合は、次を実行してください。
 
 ```console
 $ sudo systemctl enable --now suzu.service
 ```
 
-すでにサービスが動作している場合は、次の順で新しいユニットを反映してください。
+サービスを更新する場合は、新しいユニット、起動スクリプト、tmpfiles.d の設定、バイナリ、設定ファイルを用意してください。
+リポジトリルートで、初回導入と同じ配置コマンドを実行します。
+必要なファイルだけを置き換えればよく、ログファイルは置き換えません。
+
+```console
+$ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu
+$ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu/bin
+$ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
+$ sudo install -o sora -g sora -m 0644 config.ini /home/sora/suzu/config.ini
+$ sudo install -D -m 0644 script/suzu.conf /etc/tmpfiles.d/suzu.conf
+$ sudo systemd-tmpfiles --create /etc/tmpfiles.d/suzu.conf
+$ sudo install -D -m 0644 script/suzu.service /etc/systemd/system/suzu.service
+$ sudo install -D -m 0755 script/suzu-start.sh /home/sora/suzu/suzu-start.sh
+$ sudo chown sora:sora /home/sora/suzu/suzu-start.sh
+$ sudo systemctl daemon-reload
+```
+
+ユニットファイルを置き換えた場合は、適用前に `systemctl daemon-reload` を実行してください。
+稼働中のサービスに新しいバイナリと設定を反映する場合は、次を実行してください。
 
 ```console
 $ sudo systemctl restart suzu.service
@@ -156,7 +173,7 @@ $ sudo systemctl enable suzu.service
 
 ログファイルは自動では切り詰められず、ローテーションも行われません。容量を抑える設定もありません。
 ログをローテーションする場合は、Suzu が起動時に開いたファイル記述子を使い続けることに注意してください。
-rename 方式では古いファイルに書き続けます。`logrotate` を使う場合は、例えば `copytruncate` を指定するか、ローテーション時に Suzu を再起動して、ファイルを開き直します。
+rename 方式では古いファイルに書き続けます。`logrotate` を使う場合は、例えば `copytruncate` を指定するか、ローテーション時に Suzu を再起動して、ファイルを開き直してください。
 この二つのログは、zerolog のログのローテーション設定とは別に扱います。
 
 ユニットの `LogsDirectory=suzu` は、システムのログディレクトリの所有者を
@@ -187,7 +204,7 @@ zerolog のログの出力先は、設定ファイルのデフォルトセクシ
 `WorkingDirectory=/home/sora/suzu` の下の `/home/sora/suzu/suzu.jsonl` に置かれます。
 
 `config_example.ini` から作った `config.ini` で zerolog のログを同じディレクトリに置く場合は、
-次の 3 行を既存のデフォルトセクション内で書き換えます。
+次の 3 行を既存のデフォルトセクション内で書き換えてください。
 
 ```ini
 log_dir = /var/log/suzu
