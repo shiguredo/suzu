@@ -2,7 +2,7 @@
 # 同じく初回起動の前に、 script/suzu.conf を /etc/tmpfiles.d/suzu.conf に配置し、
 # systemd-tmpfiles --create を実行して /var/log/suzu を用意しておく。
 # ログを開けない場合は Suzu を起動せず、終了コード 1 で再起動の対象外になる。
-# 利用者の前提は doc/USE.md に書く。
+# 利用者の前提は doc/SYSTEMD.md に書く。
 # LogsDirectory=suzu は、ログディレクトリの所有者を User=sora に保つために残す。
 # config.ini のデフォルトセクションで次のように設定すると、 zerolog のログは
 # /var/log/suzu/suzu.jsonl に書かれ、標準出力と標準エラー出力は別のファイルに追記される。
