@@ -1,10 +1,13 @@
-# 初回起動の前に、script/suzu.conf を /etc/tmpfiles.d/suzu.conf に配置して
-# systemd-tmpfiles --create を実行し、ログのディレクトリを作っておく。
-# StandardOutput と StandardError の append: で開くファイルの親ディレクトリは、
-# ExecStartPre や LogsDirectory の準備より前に開かれるため、事前に用意する必要がある。
-# 次の設定では、zerolog のログを /var/log/suzu/suzu.jsonl に書き込み、
-# 標準出力は stdout.log、標準エラー出力は stderr.log に追記する。
-# log_stdout = true の場合は zerolog のログを標準出力に書くので、stdout.log に混ざる。
+# 初回起動の前に script/suzu.conf を /etc/tmpfiles.d/suzu.conf に配置し、
+# systemd-tmpfiles --create を実行して /var/log/suzu を用意しておく。
+# suzu-start.sh がログファイルを開き、なければ作成し、あれば末尾に追記する。
+# ログを開けない場合は suzu を起動せず、自動再起動の対象外となる終了コード 1 で終わる。
+# systemd 239 と 240 以降のどちらでも同じ起動方法を使う。
+# LogsDirectory=suzu は、ログディレクトリの所有者を User=sora に保つために残す。
+# config.ini のデフォルトセクションで次のように設定すると、zerolog のログは
+# /var/log/suzu/suzu.jsonl に書かれ、標準出力と標準エラー出力は別のファイルに追記される。
+# log_stdout = true や、debug = true かつ debug_console_log = true の場合は、
+# zerolog のログが標準出力に出るので、stdout.log に混ざる。
 #
 #   log_dir = /var/log/suzu
 #   log_name = suzu.jsonl
@@ -20,11 +23,9 @@ RestartPreventExitStatus=1
 User=sora
 Group=sora
 WorkingDirectory=/home/sora/suzu
-ExecStart=/home/sora/suzu/bin/suzu -C /home/sora/suzu/config.ini
+ExecStart=/bin/bash /home/sora/suzu/suzu-start.sh
 Type=simple
 LogsDirectory=suzu
-StandardOutput=append:/var/log/suzu/stdout.log
-StandardError=append:/var/log/suzu/stderr.log
 
 [Install]
 WantedBy=multi-user.target

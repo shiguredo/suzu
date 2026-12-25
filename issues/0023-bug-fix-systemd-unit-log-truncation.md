@@ -19,23 +19,24 @@ Suzu がクラッシュして systemd が再起動しても、クラッシュの
 
 ## 設計方針
 
-- `ExecStart` から bash とリダイレクトをやめ、`ExecStart=/home/sora/suzu/bin/suzu -C /home/sora/suzu/config.ini` にする。
-- `StandardOutput=append:/var/log/suzu/stdout.log` と `StandardError=append:/var/log/suzu/stderr.log` を指定する (systemd 240 以降)。
+- 古い systemd でも動くよう、`append:` を指定した `StandardOutput=` と `StandardError=` は使わない。systemd のバージョンによって起動方法を変えない。
+- `script/suzu-start.sh` が標準出力と標準エラー出力を `/var/log/suzu/stdout.log` と `/var/log/suzu/stderr.log` に追記するため、ログファイルを開く。開く前にシェルやコマンドで出力しない。`exec` で Suzu に置き換え、サービスから見えるプロセスをシェルに置き換えない。Suzu の終了コードとシグナルによる終了はそのまま systemd に伝える。
+- `ExecStart` は `/bin/bash /home/sora/suzu/suzu-start.sh` とし、ログファイルを開けない場合は Suzu を起動せず、終了コード 1 で終わる。Suzu の起動自体に失敗した場合は、標準出力と標準エラー出力のログファイルが開けるようになった後の失敗を、ディレクトリの準備に失敗した場合と区別できないため、起動失敗の再試行が発生し得る。この変更が防ぐのは、ログファイルを開けないための失敗が再試行されることである。
 - `LogsDirectory=suzu` は `/var/log/suzu` の所有を sora に保つために残す。
-  - systemd は `StandardOutput=append:` と `StandardError=append:` のファイルを `LogsDirectory=` の作成より先に開くため、初回起動前に `/var/log/suzu` が存在しないと、サービスは 209/STDOUT (標準エラー出力の場合は 210/STDERR) で起動に失敗する。
-  - `ExecStartPre` でディレクトリを作っても、`ExecStartPre` の標準出力も同じ設定で開かれるため間に合わない。
-- `script/suzu.conf` に tmpfiles.d の設定 (`d /var/log/suzu 0755 sora sora -`) を追加し、`/etc/tmpfiles.d/suzu.conf` に配置して `systemd-tmpfiles --create` を実行する手順を `doc/USE.md` と `script/suzu.service` のコメントに書く。これにより初回起動前に `/var/log/suzu` を用意する。
+  - `systemd-tmpfiles` の `d` で `/var/log/suzu` を事前に用意し、所有者と権限をサービスから書き込める設定にそろえる。既存のディレクトリにも権限を適用できる。
+- `script/suzu.conf` に tmpfiles.d の設定 (`d /var/log/suzu 0755 sora sora -`) を加え、`/etc/tmpfiles.d/suzu.conf` に配置して `systemd-tmpfiles --create` を実行する手順を `doc/USE.md` と `script/suzu.service` のコメントに書く。systemd の版に依存しない。
 - zerolog のログの出力先を `/var/log/suzu` にする場合の設定例を、`script/suzu.service` のコメントと `doc/USE.md` に書く。
   - `log_dir = /var/log/suzu` と `log_stdout = false` を例にし、既定の `log_name = suzu.jsonl` と組み合わせると `/var/log/suzu/suzu.jsonl` になることを書く。
-  - `log_stdout = true` の場合は zerolog のログが標準出力に出力され、`StandardOutput=append:` の `stdout.log` に混ざることも書く。
+  - `log_stdout = true` やデバッグコンソールは zerolog のログを標準出力に出力するため、起動スクリプトが追記する `stdout.log` に混ざることも書く。`log_dir` の存在確認は、ファイルへのログ出力をする場合にだけ必要。
 - 既定値と同じ `KillMode=control-group` は削除する。
 
 ## 完了条件
 
-- `script/suzu.service` の `ExecStart` が bash とリダイレクトを使わず、`StandardOutput=append:/var/log/suzu/stdout.log` と `StandardError=append:/var/log/suzu/stderr.log` を指定している。
+- `script/suzu.service` は systemd 240 専用の `StandardOutput=` と `StandardError=` の `append:` を使わず、起動スクリプトを使う。
 - `script/suzu.conf` に `/var/log/suzu` を作る tmpfiles.d の設定 (`d /var/log/suzu 0755 sora sora -`) がある。
-- `doc/USE.md` と `script/suzu.service` のコメントに、`/etc/tmpfiles.d/suzu.conf` の配置と `systemd-tmpfiles --create` の実行手順が書かれている。
+- `doc/USE.md` に、設定、ユニット、起動スクリプトの配置、`daemon-reload`、初回起動、既存サービスの更新手順と、Ubuntu 20.04 LTS 以降への対応を書く。ユニットのコメントに、スクリプト、ログファイル、および `script/suzu.conf` を初期起動前に配置して `systemd-tmpfiles --create` を実行する手順を書く。
 - 初回起動時から、標準出力と標準エラー出力が `/var/log/suzu/stdout.log` と `/var/log/suzu/stderr.log` に追記される。
 - 再起動しても、前回の起動までの標準出力と標準エラー出力のログが残る。
+- ログファイルを開けない場合は Suzu を起動せず、終了コード 1 で終わる。
 - ユニットのログの出力先と、zerolog のログの出力先の関係が `doc/USE.md` とユニットのコメントから分かる。
 - `script/suzu.service` から既定値と同じ `KillMode=control-group` が削除されている。
