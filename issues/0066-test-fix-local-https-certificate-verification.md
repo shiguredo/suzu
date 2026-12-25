@@ -3,7 +3,7 @@
 - Created: 2026-12-25
 - Completed: {YYYY-MM-DD}
 - Branch: feature/fix-local-https-test-certificate-verification
-- Reporter: @voluntas
+- Reporter: @hexa
 
 ## 目的
 
