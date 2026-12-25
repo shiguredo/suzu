@@ -78,3 +78,7 @@ GCP Speech-to-Text を利用するに当たっての注意事項は [GCP.md](GCP
 
 この URL を Sora の audio_streaming_url を指定すると、
 音声ストリーミングに流れてくる音声データを JSON 形式でダンプします。
+
+## systemd で起動する
+
+systemd のユニットで常駐させる場合は、インストール、サービスからの起動、更新、ログの確認方法を [systemd で起動する](SYSTEMD.md) にまとめています。

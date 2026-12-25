@@ -1,3 +1,17 @@
+# 初回起動の前に、 suzu-start.sh を /home/sora/suzu/suzu-start.sh に配置する。
+# 同じく初回起動の前に、 script/suzu.conf を /etc/tmpfiles.d/suzu.conf に配置し、
+# systemd-tmpfiles --create を実行して /var/log/suzu を用意しておく。
+# ログを開けない場合は Suzu を起動せず、終了コード 1 で再起動の対象外になる。
+# 利用者の前提は doc/SYSTEMD.md に書く。
+# LogsDirectory=suzu は、ログディレクトリの所有者を User=sora に保つために残す。
+# config.ini のデフォルトセクションで次のように設定すると、 zerolog のログは
+# /var/log/suzu/suzu.jsonl に書かれ、標準出力と標準エラー出力は別のファイルに追記される。
+# log_stdout = true や、 debug = true かつ debug_console_log = true の場合は、
+# zerolog のログが標準出力に出るので、 stdout.log に混ざる。
+#
+#   log_dir = /var/log/suzu
+#   log_name = suzu.jsonl
+#   log_stdout = false
 [Unit]
 Description=Audio Streaming Gateway Suzu
 After=network.target
@@ -6,11 +20,10 @@ After=network.target
 Restart=on-failure
 RestartSec=60s
 RestartPreventExitStatus=1
-KillMode=control-group
 User=sora
 Group=sora
 WorkingDirectory=/home/sora/suzu
-ExecStart=/bin/bash -c '/home/sora/suzu/bin/suzu -C /home/sora/suzu/config.ini 2>/var/log/suzu/stderr.log 1>/var/log/suzu/stdout.log'
+ExecStart=/bin/bash /home/sora/suzu/suzu-start.sh
 Type=simple
 LogsDirectory=suzu
 
