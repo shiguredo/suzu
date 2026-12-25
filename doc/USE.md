@@ -138,15 +138,12 @@ GCP を使う場合は、起動スクリプトの Suzu の実行行に `-service
 $ sudo systemctl enable --now suzu.service
 ```
 
-サービスを更新する場合は、新しいユニット、起動スクリプト、tmpfiles.d の設定、バイナリ、設定ファイルを用意してください。
-リポジトリルートで、初回導入と同じ配置コマンドを実行します。
-必要なファイルだけを置き換えればよく、ログファイルは置き換えません。
+サービスを更新する場合は、更新するファイルだけを用意してください。
+リポジトリルートで、次のコマンドを実行します。
 
 ```console
 $ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu
 $ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu/bin
-$ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
-$ sudo install -o sora -g sora -m 0644 config.ini /home/sora/suzu/config.ini
 $ sudo install -D -m 0644 script/suzu.conf /etc/tmpfiles.d/suzu.conf
 $ sudo systemd-tmpfiles --create /etc/tmpfiles.d/suzu.conf
 $ sudo install -D -m 0644 script/suzu.service /etc/systemd/system/suzu.service
@@ -155,8 +152,34 @@ $ sudo chown sora:sora /home/sora/suzu/suzu-start.sh
 $ sudo systemctl daemon-reload
 ```
 
+バイナリを更新する場合は、次のコマンドで置き換えます。
+
+```console
+$ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
+```
+
+新しい `config.ini` に置き換える場合だけ、次の手順で反映してください。
+すでに `/home/sora/suzu/config.ini` の設定を使っている場合は、置き換えずに残します。
+稼働中の設定ファイルは、停止中のサービスから退避します。
+
+```console
+$ sudo systemctl stop suzu.service
+$ sudo mv -n /home/sora/suzu/config.ini /home/sora/suzu/config.ini.bak
+$ sudo test ! -e /home/sora/suzu/config.ini
+$ sudo install -o sora -g sora -m 0644 config.ini /home/sora/suzu/config.ini
+```
+
+`mv -n` は既存の退避ファイルを上書きしません。
+退避先がすでにある場合は、上の `test` が失敗して配置を中止します。
+その場合は、退避先の名前を変えてから配置してください。
+`config.ini` を置き換えず、バイナリだけを更新したい場合は、停止せずに次のコマンドで再起動できます。
+
+```console
+$ sudo systemctl restart suzu.service
+```
+
 ユニットファイルを置き換えた場合は、適用前に `systemctl daemon-reload` を実行してください。
-稼働中のサービスに新しいバイナリと設定を反映する場合は、次を実行してください。
+稼働中のサービスに新しい設定とバイナリを反映する場合は、次を実行してください。
 
 ```console
 $ sudo systemctl restart suzu.service
