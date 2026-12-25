@@ -87,20 +87,22 @@ GCP Speech-to-Text を利用するに当たっての注意事項は [GCP.md](GCP
 
 ユニットは `User=sora` と `Group=sora` のユーザーとグループで実行されます。
 このユーザーとグループを事前に用意してください。
-次のコマンドは、サービス専用の `suzu` ユーザーとグループを新しく作る例です。
-すでに `sora` ユーザーがある場合は、それを使えます。
+次のコマンドは、サービス専用の `sora` ユーザーとグループを新しく作る例です。
+すでに `sora` ユーザーがある場合は、作成し直さずに使えます。
 
 ```console
-$ sudo groupadd --system suzu
-$ sudo useradd --system --gid suzu --no-create-home --shell /usr/sbin/nologin suzu
+$ sudo groupadd --system sora
+$ sudo useradd --system --gid sora --no-create-home --shell /usr/sbin/nologin sora
 ```
 
 ユニットの `User=sora` と `Group=sora` に合わせて、サービス用のファイルと、その配置先のディレクトリの所有者を `sora:sora` にします。
 リポジトリで[バイナリをビルド](USE.md#L9-L17) し、[設定ファイルを作成](USE.md#L19-L25)してください。
-配置先のディレクトリは `-d` で作成します。次のコマンドは、リポジトリルートで実行します。
+`/home/sora/suzu` と `/home/sora/suzu/bin` を `sora:sora` 所有のディレクトリとして作成します。
+次のコマンドは、リポジトリルートで実行します。
 
 ```console
 $ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu
+$ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu/bin
 $ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
 $ sudo install -o sora -g sora -m 0644 config.ini /home/sora/suzu/config.ini
 $ sudo install -D -m 0644 script/suzu.conf /etc/tmpfiles.d/suzu.conf
@@ -118,7 +120,8 @@ GCP を使う場合は、起動スクリプトに `-service gcp` を渡すか、
 ### ディレクトリと所有者
 
 `/home/sora/suzu` は、既定のログ出力先でもあります。
-`install -D` は最後の要素だけをコピーするので、サービス用のディレクトリは先に `-d` で作り、所有者を `sora:sora` に揃えます。
+`install -d` で `/home/sora/suzu` と `/home/sora/suzu/bin` をサービス用のディレクトリとして作成し、所有者を `sora:sora` に揃えます。
+`install -D` はコピー先の親ディレクトリを自動作成しますが、所有者を `sora:sora` にしません。
 `/var/log/suzu` は、存在しない場合は作成され、存在する場合も `sora:sora` の所有者と
 `0755` の権限に調整されます。
 
