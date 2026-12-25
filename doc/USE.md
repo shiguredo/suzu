@@ -81,70 +81,110 @@ GCP Speech-to-Text を利用するに当たっての注意事項は [GCP.md](GCP
 
 ## systemd で起動する
 
-[suzu.service](<../script/suzu.service>) は、Ubuntu 20.04 LTS 以降の systemd に対応しています。
+[suzu.service](../script/suzu.service) は、Ubuntu 20.04 LTS 以降の systemd に対応しています。
 
-リポジトリルートで次のコマンドを実行し、tmpfiles.d の設定を配置して
-ログのディレクトリを準備し、ユニットと起動スクリプトを配置してください。
+### 初回導入
+
+ユニットは `User=sora` と `Group=sora` のユーザーとグループで実行されます。
+このユーザーとグループを事前に用意してください。
+次のコマンドは、サービス専用の `suzu` ユーザーとグループを新しく作る例です。
+すでに `sora` ユーザーがある場合は、それを使えます。
 
 ```console
+$ sudo groupadd --system suzu
+$ sudo useradd --system --gid suzu --no-create-home --shell /usr/sbin/nologin suzu
+```
+
+ユニットの `User=sora` と `Group=sora` に合わせて、サービス用のファイルと、その配置先のディレクトリの所有者を `sora:sora` にします。
+リポジトリで[バイナリをビルド](USE.md#L9-L17) し、[設定ファイルを作成](USE.md#L19-L25)してください。
+配置先のディレクトリは `-d` で作成します。次のコマンドは、リポジトリルートで実行します。
+
+```console
+$ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu
+$ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
+$ sudo install -o sora -g sora -m 0644 config.ini /home/sora/suzu/config.ini
 $ sudo install -D -m 0644 script/suzu.conf /etc/tmpfiles.d/suzu.conf
 $ sudo systemd-tmpfiles --create /etc/tmpfiles.d/suzu.conf
 $ sudo install -D -m 0644 script/suzu.service /etc/systemd/system/suzu.service
 $ sudo install -D -m 0755 script/suzu-start.sh /home/sora/suzu/suzu-start.sh
+$ sudo chown sora:sora /home/sora/suzu/suzu-start.sh
 $ sudo systemctl daemon-reload
 ```
 
-`/var/log/suzu` が存在しない場合は作成され、存在する場合も `sora:sora` の所有者と
+`bin/suzu` と `config.ini` を所定パスへ配置しないと、サービスは起動できません。
+起動スクリプトは `-C` だけを指定するので、`-service` の既定値 `aws` が使われます。
+GCP を使う場合は、起動スクリプトに `-service gcp` を渡すか、ユニットの `ExecStart` を変更してください。
+
+### ディレクトリと所有者
+
+`/home/sora/suzu` は、既定のログ出力先でもあります。
+`install -D` は最後の要素だけをコピーするので、サービス用のディレクトリは先に `-d` で作り、所有者を `sora:sora` に揃えます。
+`/var/log/suzu` は、存在しない場合は作成され、存在する場合も `sora:sora` の所有者と
 `0755` の権限に調整されます。
 
 `/etc/systemd/system/suzu.service` は root 所有のままにします。
-起動スクリプトはサービスから読み込むため、所有者を `sora:sora` にします。
-`install` を root で実行した場合は、所有者を次のコマンドでそろえてください。
+起動スクリプトは `/bin/bash` が読み取るだけなので、root 所有の `0755` でも起動できます。
+この手順では、サービス用のファイルの配置方針に合わせて、所有者を `sora:sora` に揃えます。
 
-```console
-$ sudo chown sora:sora /home/sora/suzu/suzu-start.sh
-```
+### 起動と更新
 
-既存のユニットファイルを置き換えた場合も、必ず `daemon-reload` を実行してください。
-`daemon-reload` しないままでは、読み込まれている旧いユニットが使われます。
+既存のユニットファイルを置き換えた場合は、適用前に `systemctl daemon-reload` を再実行してください。
 
-初回起動と自動起動の設定を行う場合は、次を実行します。
+初回起動と自動起動の設定をする場合は、次を実行してください。
 
 ```console
 $ sudo systemctl enable --now suzu.service
 ```
 
-すでにサービスが動作している場合は、次の順で新しいユニットを反映します。
+すでにサービスが動作している場合は、次の順で新しいユニットを反映してください。
 
 ```console
 $ sudo systemctl restart suzu.service
 $ sudo systemctl enable suzu.service
 ```
 
-`enable` だけでは、読み込み済みのユニットや稼働中のプロセスは変わりません。
+### ログと終了コード
+
 起動スクリプトが `/var/log/suzu/stdout.log` と `/var/log/suzu/stderr.log` を開き、
-標準出力と標準エラー出力を書き込みます。`sora` の権限でファイルを作成し、
-`exec` で Suzu に置き換わるため、終了コードとシグナルは Suzu から継承されます。
-初回起動時にログファイルがなければ作成され、以後の起動では既存のファイルに追記されます。
+標準出力と標準エラー出力を追記します。`sora` の権限でファイルを作成し、
+`exec` で Suzu に置き換わると、Suzu の終了コードとシグナルによる終了がそのまま systemd に伝わります。
+いったん作成したログファイルには、再起動後も同じ末尾から追記します。
 これにより、再起動しても前回のクラッシュの記録を残します。
+
+ログファイルは自動では切り詰められず、ローテーションも行われません。容量を抑える設定もありません。
+ログをローテーションする場合は、Suzu が起動時に開いたファイル記述子を使い続けることに注意してください。
+rename 方式では古いファイルに書き続けます。`logrotate` を使う場合は、例えば `copytruncate` を指定するか、ローテーション時に Suzu を再起動して、ファイルを開き直します。
+この二つのログは、zerolog のログのローテーション設定とは別に扱います。
 
 ユニットの `LogsDirectory=suzu` は、システムのログディレクトリの所有者を
 `User=sora` のサービスのユーザーに保つために残しています。
-ログファイルは起動スクリプトが開くので、初回起動前に tmpfiles.d の設定でディレクトリを用意します。
+tmpfiles.d の設定は、起動前にディレクトリを用意し、既存のディレクトリの所有者と権限を調整するために使います。
+ユニットに `StandardOutput=append:` がないので、`LogsDirectory=suzu` は `ExecStart` より前に `/var/log/suzu` を作成し、所有権を調整します。
 
 ログディレクトリの所有者や権限の不足、`sora` に書き込み権限のないファイルなどで
 標準出力と標準エラー出力のどちらかを開けない場合、起動スクリプトは Suzu を起動せず、
 終了コード 1 で終わります。`Restart=on-failure` かつ `RestartPreventExitStatus=1` なので、
-自動再試行は行われません。ログの出力先を直して手動で起動し直してください。
+自動再試行は行われません。ログの出力先を直して手動で起動し直します。
+
+終了コード 1 の場合は自動再試行されません。それ以外の失敗は、`Restart=on-failure` により 60 秒後に再試行されます。
+例えば、ログファイルを開けた後にバイナリが見つからない場合は終了コード 127 になり、再試行の対象です。
+起動に失敗した場合は、標準出力の既定の出力先である journal を `journalctl -u suzu.service` で確認し、
+ファイルを開いた後の起動失敗と Suzu のエラーは `/var/log/suzu/stderr.log` も確認してください。
+
+ユニットは標準出力と標準エラー出力の出力先を指定していないため、起動直後は journal に出力します。
+起動スクリプトがファイルを開くと、Suzu の標準出力と標準エラー出力はログファイルに出力されます。
+起動できたことを確認するだけなら `systemctl status suzu.service` を使えますが、
+Suzu の出力は `journalctl` だけでは見られません。
+
+### zerolog のログ
 
 zerolog のログの出力先は、設定ファイルのデフォルトセクションの
 `log_dir`、`log_name`、`log_stdout` で決めます。セクション名は付けません。
 既定の `log_dir = .` では、`log_name = suzu.jsonl` のログファイルが、
 `WorkingDirectory=/home/sora/suzu` の下の `/home/sora/suzu/suzu.jsonl` に置かれます。
-標準出力と標準エラー出力のログとは別のファイルになります。
 
 `config_example.ini` から作った `config.ini` で zerolog のログを同じディレクトリに置く場合は、
-次の 3 行を既存のデフォルトセクション内で書き換えてください。
+次の 3 行を既存のデフォルトセクション内で書き換えます。
 
 ```ini
 log_dir = /var/log/suzu
@@ -153,9 +193,8 @@ log_stdout = false
 ```
 
 `log_dir` へファイルでログを出力する場合は、起動時にそのディレクトリが存在している必要があります。
-上の設定例では、`/var/log/suzu` に `suzu.jsonl` ができます。
 `log_stdout = true` の場合は、zerolog のログをファイルには書かず、標準出力に書きます。
-そのため、起動スクリプトの `/var/log/suzu/stdout.log` に zerolog のログが混ざります。
-`debug = true` かつ `debug_console_log = true` の場合は、コンソールログを標準出力へ出すため、
-`stdout.log` に混ざります。デバッグコンソールの出力形式を選ぶ `debug_console_log_json` は、
-この場合の出力先を変えません。
+`log_dir` のディレクトリは検査せず、zerolog のログを起動スクリプトの `/var/log/suzu/stdout.log` に混ぜます。
+`debug = true` かつ `debug_console_log = true` の場合も、`log_dir` を検査せず、
+コンソールログを標準出力へ出すため、`stdout.log` に混ざります。
+デバッグコンソールの出力形式を選ぶ `debug_console_log_json` は、この場合の出力先を変えません。

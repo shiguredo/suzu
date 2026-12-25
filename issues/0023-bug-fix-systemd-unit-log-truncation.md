@@ -34,7 +34,7 @@ Suzu がクラッシュして systemd が再起動しても、クラッシュの
 
 - `script/suzu.service` は systemd 240 専用の `StandardOutput=` と `StandardError=` の `append:` を使わず、起動スクリプトを使う。
 - `script/suzu.conf` に `/var/log/suzu` を作る tmpfiles.d の設定 (`d /var/log/suzu 0755 sora sora -`) がある。
-- `doc/USE.md` に、設定、ユニット、起動スクリプトの配置、`daemon-reload`、初回起動、既存サービスの更新手順と、Ubuntu 20.04 LTS 以降への対応を書く。ユニットのコメントに、スクリプト、ログファイル、および `script/suzu.conf` を初期起動前に配置して `systemd-tmpfiles --create` を実行する手順を書く。
+- `doc/USE.md` に、tmpfiles.d の設定、ユニット、起動スクリプトの配置、`daemon-reload`、初回起動、既存サービスの更新手順と、Ubuntu 20.04 LTS 以降への対応を書く。ユニットのコメントに、スクリプト、ログファイル、および `script/suzu.conf` を初回起動前に配置して `systemd-tmpfiles --create` を実行する手順を書く。
 - 初回起動時から、標準出力と標準エラー出力が `/var/log/suzu/stdout.log` と `/var/log/suzu/stderr.log` に追記される。
 - 再起動しても、前回の起動までの標準出力と標準エラー出力のログが残る。
 - ログファイルを開けない場合は Suzu を起動せず、終了コード 1 で終わる。
