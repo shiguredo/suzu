@@ -139,27 +139,15 @@ $ sudo systemctl enable --now suzu.service
 ```
 
 サービスを更新する場合は、更新するファイルだけを用意してください。
-リポジトリルートで、次のコマンドを実行します。
-
-```console
-$ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu
-$ sudo install -o sora -g sora -m 0755 -d /home/sora/suzu/bin
-$ sudo install -D -m 0644 script/suzu.conf /etc/tmpfiles.d/suzu.conf
-$ sudo systemd-tmpfiles --create /etc/tmpfiles.d/suzu.conf
-$ sudo install -D -m 0644 script/suzu.service /etc/systemd/system/suzu.service
-$ sudo install -D -m 0755 script/suzu-start.sh /home/sora/suzu/suzu-start.sh
-$ sudo chown sora:sora /home/sora/suzu/suzu-start.sh
-$ sudo systemctl daemon-reload
-```
-
-バイナリを更新する場合は、次のコマンドで置き換えます。
+初回導入と同じ配置コマンドを使い、更新するファイルを置き換えます。
+すでに `/home/sora/suzu/config.ini` の設定を使っている場合は置き換えずに残します。
+リポジトリルートで、バイナリを更新する場合は次のコマンドを実行します。
 
 ```console
 $ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
 ```
 
-新しい `config.ini` に置き換える場合だけ、次の手順で反映してください。
-すでに `/home/sora/suzu/config.ini` の設定を使っている場合は、置き換えずに残します。
+新しい `config.ini` に置き換える場合は、初回導入の設定ファイルの配置コマンドの代わりに次の手順で反映してください。
 稼働中の設定ファイルは、停止中のサービスから退避します。
 
 ```console
@@ -209,7 +197,7 @@ tmpfiles.d の設定は、起動前にディレクトリを用意し、既存の
 終了コード 1 で終わります。`Restart=on-failure` かつ `RestartPreventExitStatus=1` なので、
 自動再試行は行われません。ログの出力先を直して手動で起動し直します。
 
-終了コード 1 の場合は自動再試行されません。それ以外の失敗は、`Restart=on-failure` により 60 秒後に再試行されます。
+それ以外の失敗は、`Restart=on-failure` により 60 秒後に再試行されます。
 例えば、ログファイルを開けた後にバイナリが見つからない場合は終了コード 127 になり、再試行の対象です。
 起動に失敗した場合は、標準出力の既定の出力先である journal を `journalctl -u suzu.service` で確認し、
 ファイルを開いた後の起動失敗と Suzu のエラーは `/var/log/suzu/stderr.log` も確認してください。
