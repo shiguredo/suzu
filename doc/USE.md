@@ -161,25 +161,28 @@ $ sudo sh -c 'test ! -e /home/sora/suzu/config.ini && exec install -o sora -g so
 退避先がすでにある場合は、上の `test` が失敗して配置を中止します。
 退避先がある場合、`mv -n` は移動せず成功終了しますが、`&&` により `install` は実行されません。
 配置を中止した場合は、退避先の名前を変えてから、設定ファイルの退避と配置のコマンドを実行し直してください。
-`config.ini` を置き換えず、バイナリだけを更新したい場合は、停止せずに次のコマンドで再起動してください。
+
+ユニットファイルを置き換えた場合は、サービスを起動し直す前に次のコマンドで定義を再読み込みしてください。
+
+```console
+$ sudo systemctl daemon-reload
+```
+
+配置が終わったら、サービスを起動または再起動して反映します。
+ユニットファイルだけを置き換えた場合や、バイナリだけを置き換えた場合も、新しい定義と実行ファイルを使うためこの操作が必要です。
+すでに起動している場合は、次のコマンドで再起動してください。
 
 ```console
 $ sudo systemctl restart suzu.service
 ```
 
-ユニットファイルを置き換えた場合は、適用前に `systemctl daemon-reload` を実行してください。
-サービスを停止せずに、新しいバイナリを反映する場合は次を実行してください。
-
-```console
-$ sudo systemctl restart suzu.service
-$ sudo systemctl enable suzu.service
-```
-
-設定ファイルの置き換え手順ではサービスを停止しているため、次のコマンドで起動し直してください。
+設定ファイルを置き換えた場合や、停止中のサービスに反映する場合は、次のコマンドで起動してください。
 
 ```console
 $ sudo systemctl start suzu.service
 ```
+
+必要なら、`sudo systemctl enable suzu.service` で自動起動を有効にします。
 
 ### ログと終了コード
 
