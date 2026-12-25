@@ -4,7 +4,7 @@
 # ログを開けない場合は Suzu を起動せず、終了コード 1 で再起動の対象外になる。
 # 利用者の前提は doc/USE.md に書く。
 # LogsDirectory=suzu は、ログディレクトリの所有者を User=sora に保つために残す。
-# config.ini のデフォルトセクションで次のように設定すると、zerolog のログは
+# config.ini のデフォルトセクションで次のように設定すると、 zerolog のログは
 # /var/log/suzu/suzu.jsonl に書かれ、標準出力と標準エラー出力は別のファイルに追記される。
 # log_stdout = true や、 debug = true かつ debug_console_log = true の場合は、
 # zerolog のログが標準出力に出るので、 stdout.log に混ざる。

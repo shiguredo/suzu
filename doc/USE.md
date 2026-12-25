@@ -132,22 +132,23 @@ GCP を使う場合は、起動スクリプトの Suzu の実行行に `-service
 
 ### 起動と更新
 
-初回起動と自動起動の設定をする場合は、次を実行してください。
+自動起動を有効にして起動する場合は、次を実行してください。
 
 ```console
 $ sudo systemctl enable --now suzu.service
 ```
 
 サービスを更新する場合は、更新するファイルだけを用意してください。
-初回導入と同じ配置コマンドを使い、更新するファイルを置き換えます。
-すでに `/home/sora/suzu/config.ini` の設定を使っている場合は置き換えずに残します。
+初回導入の[配置コマンド](USE.md#L103-L113)のうち、`config.ini` の配置を除くコマンドで更新するファイルを置き換えます。
+初回導入で配置した `/home/sora/suzu/config.ini` はそのまま使います。
 リポジトリルートで、バイナリを更新する場合は次のコマンドを実行します。
 
 ```console
 $ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
 ```
 
-新しい `config.ini` に置き換える場合は、初回導入の設定ファイルの配置コマンドの代わりに次の手順で反映してください。
+新しい `config.ini` に置き換える場合は、初回導入の[設定ファイルの配置コマンド](USE.md#L107)の代わりに次の手順で反映してください。
+置き換える前に、新しい設定内容を確認してください。
 稼働中の設定ファイルは、停止中のサービスから退避します。
 
 ```console
@@ -160,18 +161,24 @@ $ sudo sh -c 'test ! -e /home/sora/suzu/config.ini && exec install -o sora -g so
 退避先がすでにある場合は、上の `test` が失敗して配置を中止します。
 退避先がある場合、`mv -n` は移動せず成功終了しますが、`&&` により `install` は実行されません。
 配置を中止した場合は、退避先の名前を変えてから、設定ファイルの退避と配置のコマンドを実行し直してください。
-`config.ini` を置き換えず、バイナリだけを更新したい場合は、停止せずに次のコマンドで再起動できます。
+`config.ini` を置き換えず、バイナリだけを更新したい場合は、停止せずに次のコマンドで再起動してください。
 
 ```console
 $ sudo systemctl restart suzu.service
 ```
 
 ユニットファイルを置き換えた場合は、適用前に `systemctl daemon-reload` を実行してください。
-稼働中のサービスに新しい設定とバイナリを反映する場合は、次を実行してください。
+サービスを停止せずに、新しいバイナリを反映する場合は次を実行してください。
 
 ```console
 $ sudo systemctl restart suzu.service
 $ sudo systemctl enable suzu.service
+```
+
+設定ファイルの置き換え手順ではサービスを停止しているため、次のコマンドで起動し直してください。
+
+```console
+$ sudo systemctl start suzu.service
 ```
 
 ### ログと終了コード
@@ -183,9 +190,9 @@ $ sudo systemctl enable suzu.service
 これにより、再起動しても前回のクラッシュの記録を残します。
 
 ログファイルは自動では切り詰められず、ローテーションも行われません。容量を抑える設定もありません。
-ログをローテーションする場合は、Suzu が起動時に開いたファイル記述子を使い続けることに注意してください。
+ログをローテーションする場合は、 Suzu が起動時に開いたファイル記述子を使い続けることに注意してください。
 rename 方式では古いファイルに書き続けます。`logrotate` を使う場合は、例えば `copytruncate` を指定するか、ローテーション時に Suzu を再起動して、ファイルを開き直してください。
-この二つのログは、zerolog のログのローテーション設定とは別に扱います。
+この二つのログは、 zerolog のログのローテーション設定とは別に扱います。
 
 ユニットの `LogsDirectory=suzu` は、システムのログディレクトリの所有者を
 `User=sora` のサービスのユーザーに保つために残しています。
@@ -225,7 +232,7 @@ log_stdout = false
 
 `log_dir` へファイルでログを出力する場合は、起動時にそのディレクトリが存在している必要があります。
 `log_stdout = true` の場合は、zerolog のログをファイルには書かず、標準出力に書きます。
-`log_dir` のディレクトリは検査せず、zerolog のログを起動スクリプトの `/var/log/suzu/stdout.log` に混ぜます。
+`log_dir` のディレクトリは検査せず、 zerolog のログを起動スクリプトの `/var/log/suzu/stdout.log` に混ぜます。
 `debug = true` かつ `debug_console_log = true` の場合も、`log_dir` を検査せず、
 コンソールログを標準出力へ出すため、`stdout.log` に混ざります。
 デバッグコンソールの出力形式を選ぶ `debug_console_log_json` は、この場合の出力先を変えません。
