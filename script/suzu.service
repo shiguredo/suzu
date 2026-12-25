@@ -6,7 +6,6 @@
 # 標準出力は stdout.log、標準エラー出力は stderr.log に追記する。
 # log_stdout = true の場合は zerolog のログを標準出力に書くので、stdout.log に混ざる。
 #
-#   [log]
 #   log_dir = /var/log/suzu
 #   log_name = suzu.jsonl
 #   log_stdout = false

@@ -97,13 +97,14 @@ $ sudo systemd-tmpfiles --create /etc/tmpfiles.d/suzu.conf
 `/var/log/suzu/stderr.log` に標準出力と標準エラー出力を追記し、
 再起動しても前回のクラッシュの記録を残します。
 
-zerolog のログの出力先は、サービスを起動する前に設定ファイルの `[log]` で決めます。
+zerolog のログの出力先は、サービスを起動する前に設定ファイルのデフォルトセクションの
+`log_dir`、`log_name`、`log_stdout` で決めます。セクション名は付けません。
 既定の `log_dir = .` では、`WorkingDirectory=/home/sora/suzu` に置かれるため、
 標準出力と標準エラー出力のログとは別のファイルになります。
-zerolog のログを同じディレクトリに置く場合は、次を設定してください。
+`config_example.ini` から作った設定ファイルで zerolog のログを同じディレクトリに置く場合は、
+次の 3 行を既存のデフォルトセクション内で書き換えてください。
 
 ```ini
-[log]
 log_dir = /var/log/suzu
 log_name = suzu.jsonl
 log_stdout = false
