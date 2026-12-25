@@ -153,13 +153,13 @@ $ sudo install -o sora -g sora -m 0755 bin/suzu /home/sora/suzu/bin/suzu
 ```console
 $ sudo systemctl stop suzu.service
 $ sudo mv -n /home/sora/suzu/config.ini /home/sora/suzu/config.ini.bak
-$ sudo test ! -e /home/sora/suzu/config.ini
-$ sudo install -o sora -g sora -m 0644 config.ini /home/sora/suzu/config.ini
+$ sudo sh -c 'test ! -e /home/sora/suzu/config.ini && exec install -o sora -g sora -m 0644 config.ini /home/sora/suzu/config.ini'
 ```
 
 `mv -n` は既存の退避ファイルを上書きしません。
 退避先がすでにある場合は、上の `test` が失敗して配置を中止します。
-その場合は、退避先の名前を変えてから配置してください。
+退避先がある場合、`mv -n` は移動せず成功終了しますが、`&&` により `install` は実行されません。
+配置を中止した場合は、退避先の名前を変えてから、設定ファイルの退避と配置のコマンドを実行し直してください。
 `config.ini` を置き換えず、バイナリだけを更新したい場合は、停止せずに次のコマンドで再起動できます。
 
 ```console
